@@ -1,0 +1,8 @@
+{
+  "name": "Agaseke for Brands",
+  "description": "Campaign management, verified creator partnerships, unique link attribution, and AI strategy planning for brands on agaseke.me.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
