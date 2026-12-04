@@ -102,20 +102,25 @@ export function downloadInvoiceReceipt(params: {
   status: string;
   method: string;
   companyName: string;
+  brandUsername?: string;
   billingAddress: string;
   taxId: string;
   email: string;
 }): void {
+  const issuerHeader = params.companyName.toUpperCase();
+  const senderDomain = params.brandUsername
+    ? `${params.brandUsername}@brands.agaseke.me`
+    : "brands.agaseke.me";
   const content = [
-    "AGASEKE FOR BRANDS — OFFICIAL RECEIPT",
-    "brands.agaseke.me | Kigali, Rwanda",
+    `${issuerHeader} — CREATOR PORTAL RECEIPT`,
+    `${senderDomain} | ${params.billingAddress || "Kigali, Rwanda"}`,
     "================================================",
     `Invoice ID:      ${params.id}`,
     `Issue Date:      ${formatShortDate(params.date)}`,
     `Status:          ${params.status.toUpperCase()}`,
     `Payment Method:  ${params.method}`,
     "------------------------------------------------",
-    `Billed To:       ${params.companyName}`,
+    `Account:         ${params.companyName}`,
     `Email:           ${params.email}`,
     `Address:         ${params.billingAddress}`,
     `Tax ID / TIN:    ${params.taxId}`,
@@ -125,7 +130,7 @@ export function downloadInvoiceReceipt(params: {
     "------------------------------------------------",
     `TOTAL PAID:                              ${formatCurrency(params.amount, 2)}`,
     "================================================",
-    "Thank you for partnering with verified creators on agaseke.me.",
+    `Issued via ${params.companyName} creator workspace.`,
   ].join("\n");
 
   const blob = new Blob([content], { type: "text/plain;charset=utf-8;" });

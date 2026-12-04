@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Activity,
   CreditCard,
@@ -7,20 +7,23 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  Palette,
   Plus,
   RotateCcw,
   Sparkles,
   Users,
   X,
 } from "lucide-react";
-import { AgasekeIcon } from "./BrandMark";
+import { BrandLogo } from "./BrandMark";
 import { useApp } from "../context/AppContext";
+import { formatBrandSenderEmail, resolveBrandTheme } from "../lib/brandKit";
 import { OverviewView } from "./OverviewView";
 import { CampaignsView } from "./CampaignsView";
 import { CampaignDetailView, type CampaignSubTab } from "./CampaignDetailView";
 import { CreatorsView } from "./CreatorsView";
 import { AiStudioView } from "./AiStudioView";
 import { BillingView } from "./BillingView";
+import { BrandKitView } from "./BrandKitView";
 import { ActivityLogView } from "./ActivityLogView";
 import { CreateCampaignModal } from "./CreateCampaignModal";
 import type { CampaignDraftPrefill, WorkspaceTab } from "../types";
@@ -39,6 +42,7 @@ const NAV_ITEMS: Array<{
   { id: "campaigns", label: "Campaigns", icon: Megaphone },
   { id: "creators", label: "Creators", icon: Users },
   { id: "ai", label: "AI Planner", icon: Sparkles },
+  { id: "brandkit", label: "Brand kit", icon: Palette },
   { id: "billing", label: "Billing", icon: CreditCard },
   { id: "activity", label: "Activity log", icon: Activity },
 ];
@@ -67,6 +71,31 @@ export function WorkspaceShell({
   const selectedCampaign = selectedCampaignId
     ? state.campaigns.find((c) => c.id === selectedCampaignId)
     : null;
+
+  const brandTheme = resolveBrandTheme(state.account);
+  const brandSenderEmail = formatBrandSenderEmail(state.account.username);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.style.setProperty("--brand-primary", brandTheme.primary);
+    root.style.setProperty("--brand-primary-hover", brandTheme.hover);
+    root.style.setProperty("--brand-primary-fg", brandTheme.foreground);
+    root.style.setProperty("--brand-primary-soft", brandTheme.soft);
+    return () => {
+      root.style.setProperty("--brand-primary", "#FF0000");
+      root.style.setProperty("--brand-primary-hover", "#D90000");
+      root.style.setProperty("--brand-primary-fg", "#FFFFFF");
+      root.style.setProperty("--brand-primary-soft", "rgba(255, 0, 0, 0.08)");
+    };
+  }, [brandTheme.primary, brandTheme.hover, brandTheme.foreground, brandTheme.soft]);
+
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = `${state.account.companyName} — Creator Portal`;
+    return () => {
+      document.title = prevTitle;
+    };
+  }, [state.account.companyName]);
 
   const handleSelectNav = (tab: WorkspaceTab) => {
     setActiveTab(tab);
@@ -98,22 +127,32 @@ export function WorkspaceShell({
   const sidebarContent = (
     <div className="flex h-full flex-col justify-between bg-[#FAFAFA] border-r border-[#E5E5E5]">
       <div>
-        <div className="h-16 px-5 flex items-center justify-between border-b border-[#E5E5E5]">
+        <div className="h-16 px-5 flex items-center justify-between border-b border-[#E5E5E5] gap-2">
           <button
             type="button"
             onClick={() => handleSelectNav("overview")}
-            className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0"
+            className="flex items-center gap-2.5 text-left min-w-0"
           >
-            <AgasekeIcon className="w-6 h-6 shrink-0" />
-            <span className="font-display text-[15px] font-semibold tracking-tight text-[#0A0A0A]">
-              Agaseke for Brands
-            </span>
+            <BrandLogo
+              logoUrl={state.account.logoUrl}
+              companyName={state.account.companyName}
+              primaryColor={brandTheme.primary}
+              size="md"
+            />
+            <div className="min-w-0">
+              <span className="block font-display text-[14px] font-semibold tracking-tight text-[#0A0A0A] truncate">
+                {state.account.companyName}
+              </span>
+              <span className="block font-mono text-[10px] text-[#737373] truncate">
+                {brandSenderEmail}
+              </span>
+            </div>
           </button>
           <button
             type="button"
             onClick={() => setMobileOpen(false)}
             aria-label="Close sidebar"
-            className="lg:hidden p-1 text-[#737373] hover:text-[#0A0A0A]"
+            className="lg:hidden p-1 text-[#737373] hover:text-[#0A0A0A] shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -136,12 +175,14 @@ export function WorkspaceShell({
               >
                 <span className="flex items-center gap-2.5">
                   <Icon
-                    className={`w-4 h-4 shrink-0 ${active ? "text-[#FF0000]" : "text-[#737373]"}`}
+                    className={`w-4 h-4 shrink-0 ${
+                      active ? "text-[var(--brand-primary)]" : "text-[#737373]"
+                    }`}
                   />
                   {item.label}
                 </span>
                 {item.id === "campaigns" && pendingReviewsCount > 0 && (
-                  <span className="font-mono text-[11px] font-medium text-[#FF0000] tabular-nums">
+                  <span className="font-mono text-[11px] font-medium text-[var(--brand-primary)] tabular-nums">
                     {pendingReviewsCount}
                   </span>
                 )}
@@ -155,9 +196,9 @@ export function WorkspaceShell({
       <div className="p-4 border-t border-[#E5E5E5] space-y-3">
         <div className="min-w-0">
           <p className="text-xs font-semibold text-[#0A0A0A] truncate">
-            {state.account.companyName}
+            {state.account.contactName}
           </p>
-          <p className="text-[11px] text-[#737373] truncate">{state.account.email}</p>
+          <p className="font-mono text-[11px] text-[#737373] truncate">{brandSenderEmail}</p>
           <p className="mt-1 font-mono text-[10px] text-[#737373]">{modeLabel}</p>
         </div>
         <div className="flex flex-col gap-1 text-xs text-[#525252]">
@@ -259,7 +300,7 @@ export function WorkspaceShell({
               setDraftPrefill(null);
               setCreateOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 rounded-md bg-[#FF0000] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#D90000] transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 rounded-md bg-[var(--brand-primary)] px-3.5 py-2 text-xs font-medium text-[var(--brand-primary-fg)] hover:bg-[var(--brand-primary-hover)] transition-colors whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
             New campaign
@@ -333,6 +374,8 @@ export function WorkspaceShell({
           {activeTab === "creators" && <CreatorsView />}
 
           {activeTab === "ai" && <AiStudioView onCreateFromPlan={handleCreateFromAi} />}
+
+          {activeTab === "brandkit" && <BrandKitView />}
 
           {activeTab === "billing" && <BillingView />}
 

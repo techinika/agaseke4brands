@@ -21,3 +21,4 @@
 10. **Audit Log Tampering**: Brand owner attempting `update` or `delete` on `/brands/brand_1/activityLog/act_1`.
 11. **Invoice Tampering**: Brand owner attempting `update` or `delete` on `/brands/brand_1/invoices/inv_1`.
 12. **Admin Privilege Escalation**: Brand user attempting to write `/admins/{uid}` or set `role: "admin"` on their profile.
+13. **Brand Kit & Sender Handle Spoofing**: Updating `/brands/brand_1` with an invalid hex color (`"red"`) or header-injection/domain-spoofing `username` (`"support@evil.com"`).

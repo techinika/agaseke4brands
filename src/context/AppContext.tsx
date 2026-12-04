@@ -43,6 +43,15 @@ import { INITIAL_STATE, PLANS } from "../lib/seed";
 import { generateLinkCode, slugify } from "../lib/format";
 import { auth, db, handleFirestoreError, OperationType } from "../lib/firebase";
 import { sendEmailViaWorker, syncTrackingLinkToEdge } from "../lib/edgeClient";
+import {
+  DEFAULT_BRAND_COLOR,
+  formatBrandSenderEmail,
+  isSafeLogoUrl,
+  normalizeHexColor,
+  sanitizeBrandUsername,
+  sanitizeCompanyDisplayName,
+} from "../lib/brandKit";
+import { buildBrandedEmail } from "../lib/emailTemplates";
 
 const STORAGE_KEY = "agaseke_brands_workspace_v1";
 
@@ -55,6 +64,8 @@ interface ToastMessage {
 interface PendingSignupMeta {
   companyName: string;
   contactName: string;
+  username?: string;
+  primaryColor?: string;
   industry: string;
   planId?: PlanId;
 }
@@ -69,6 +80,8 @@ interface AppContextValue {
   signUpWithWorkEmail: (params: {
     companyName: string;
     contactName: string;
+    username?: string;
+    primaryColor?: string;
     email: string;
     password: string;
     industry: string;
@@ -130,6 +143,19 @@ interface AppContextValue {
     billingAddress: string;
     email: string;
   }) => void;
+  updateBrandKit: (input: {
+    companyName: string;
+    username: string;
+    logoUrl?: string;
+    primaryColor: string;
+    secondaryColor?: string;
+    tagline?: string;
+    replyToEmail?: string;
+  }) => void;
+  sendBrandedTestEmail: (
+    toEmail: string,
+    templateKind: "invite" | "approval" | "accepted"
+  ) => Promise<{ fromEmail: string; messageId: string; queuedLocalPreview?: boolean }>;
   logCustomActivity: (category: ActivityCategory, action: string, target: string, detail: string) => void;
 }
 
@@ -151,10 +177,20 @@ function loadDemoState(): AppState {
     if (!parsed || !Array.isArray(parsed.campaigns) || !parsed.billing) {
       return INITIAL_STATE;
     }
+    const acct = parsed.account || INITIAL_STATE.account;
+    const safeUsername = sanitizeBrandUsername(
+      acct.username || acct.companyName || INITIAL_STATE.account.username
+    );
     return {
       ...parsed,
       account: {
-        ...parsed.account,
+        ...INITIAL_STATE.account,
+        ...acct,
+        username: safeUsername,
+        primaryColor: normalizeHexColor(acct.primaryColor, DEFAULT_BRAND_COLOR),
+        secondaryColor: normalizeHexColor(acct.secondaryColor, "#0A0A0A"),
+        logoUrl: acct.logoUrl && isSafeLogoUrl(acct.logoUrl) ? acct.logoUrl : undefined,
+        replyToEmail: acct.replyToEmail || acct.email || INITIAL_STATE.account.replyToEmail,
         authMode: "demo",
       },
     };
@@ -212,6 +248,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             firebaseUid: user.uid,
             email: user.email || prev.account.email,
             companyName: meta?.companyName || prev.account.companyName,
+            username: meta?.username ? sanitizeBrandUsername(meta.username) : prev.account.username,
+            primaryColor: meta?.primaryColor
+              ? normalizeHexColor(meta.primaryColor)
+              : prev.account.primaryColor,
             contactName: meta?.contactName || user.displayName || prev.account.contactName,
             industry: meta?.industry || prev.account.industry,
             authenticated: true,
@@ -242,6 +282,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           const email = firebaseUser?.email || "brand@company.com";
           const domain = email.split("@")[1] || "company.com";
           const companyName = meta?.companyName || domain.split(".")[0].toUpperCase();
+          const username = sanitizeBrandUsername(meta?.username || companyName || domain.split(".")[0]);
+          const primaryColor = normalizeHexColor(meta?.primaryColor, DEFAULT_BRAND_COLOR);
           const contactName = meta?.contactName || firebaseUser?.displayName || "Brand Admin";
           const industry = meta?.industry || "Consumer & Retail";
           const planId: PlanId = meta?.planId || "growth";
@@ -249,6 +291,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           await setDoc(brandRef, {
             ownerUid: uid,
             companyName: companyName.slice(0, 120),
+            username,
+            primaryColor,
+            secondaryColor: "#0A0A0A",
+            replyToEmail: email.slice(0, 160),
             domain: domain.slice(0, 120),
             industry: industry.slice(0, 80),
             location: "Kigali, Rwanda",
@@ -320,13 +366,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           (docSnap) => {
             if (!docSnap.exists()) return;
             const d = docSnap.data();
-            setState((prev) => ({
+            setState((prev) => {
+              const companyName = String(d.companyName || prev.account.companyName);
+              return {
               ...prev,
               account: {
                 ...prev.account,
                 id: uid,
                 firebaseUid: uid,
-                companyName: String(d.companyName || prev.account.companyName),
+                companyName,
+                username: sanitizeBrandUsername(String(d.username || companyName || prev.account.username)),
+                logoUrl: d.logoUrl && isSafeLogoUrl(String(d.logoUrl)) ? String(d.logoUrl) : undefined,
+                primaryColor: normalizeHexColor(d.primaryColor ? String(d.primaryColor) : undefined, DEFAULT_BRAND_COLOR),
+                secondaryColor: normalizeHexColor(d.secondaryColor ? String(d.secondaryColor) : undefined, "#0A0A0A"),
+                tagline: d.tagline ? String(d.tagline) : undefined,
+                replyToEmail: d.replyToEmail ? String(d.replyToEmail) : prev.account.email,
                 domain: String(d.domain || prev.account.domain),
                 industry: String(d.industry || prev.account.industry),
                 location: String(d.location || prev.account.location),
@@ -342,7 +396,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 escrowedBalance: Number(d.escrowedBalance ?? 0),
                 seatsUsed: Number(d.seatsUsed ?? 1),
               },
-            }));
+            };
+            });
           },
           (err) => handleFirestoreError(err, OperationType.GET, `brands/${uid}`)
         )
@@ -774,14 +829,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (params: {
       companyName: string;
       contactName: string;
+      username?: string;
+      primaryColor?: string;
       email: string;
       password: string;
       industry: string;
       planId?: PlanId;
     }) => {
+      const safeUsername = sanitizeBrandUsername(params.username || params.companyName);
+      const safeColor = normalizeHexColor(params.primaryColor, DEFAULT_BRAND_COLOR);
       pendingSignupRef.current = {
         companyName: params.companyName,
         contactName: params.contactName,
+        username: safeUsername,
+        primaryColor: safeColor,
         industry: params.industry,
         planId: params.planId,
       };
@@ -791,11 +852,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       await sendEmailVerification(cred.user);
 
-      // Dispatch welcome / onboarding email via Amazon SES Worker (non-blocking)
+      // Dispatch platform verification welcome email (platform-originated)
       void sendEmailViaWorker({
         toEmail: params.email,
         subject: `Verify your work email for ${params.companyName} on Agaseke for Brands`,
-        textBody: `Welcome to Agaseke for Brands (brands.agaseke.me). Please verify your email address using the Firebase verification link sent to ${params.email} to activate your workspace.`,
+        textBody: `Welcome to Agaseke for Brands (brands.agaseke.me). Your brand sender address is reserved as ${formatBrandSenderEmail(safeUsername)}. Please verify your email address using the link sent to ${params.email} to activate your workspace.`,
         category: "onboarding",
       }).catch(() => {});
 
@@ -923,7 +984,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const id = `cmp_${Date.now()}`;
       const createdAt = new Date().toISOString();
       const enrolledCreatorIds = input.initialCreatorIds ?? [];
-      const destUrl = input.destinationUrl?.trim() || `https://kinyapay.rw/${slug}`;
+      const fallbackHost = state.account.domain?.trim() || "brands.agaseke.me";
+      const destUrl = input.destinationUrl?.trim() || `https://${fallbackHost}/${slug}`;
       const deliverables = input.deliverables.filter((d) => d.trim().length > 0).slice(0, 20);
       const assetUrls = (input.assetUrls ?? []).slice(0, 20);
 
@@ -1253,6 +1315,46 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         decision === "approved" ? "Submission approved and payout queued." : "Submission rejected.",
         decision === "approved" ? "success" : "default"
       );
+
+      if (creator?.email) {
+        const branded = buildBrandedEmail({
+          account: state.account,
+          recipientName: creator.name,
+          eyebrow: decision === "approved" ? "Deliverable Approved" : "Revision Requested",
+          heading:
+            decision === "approved"
+              ? `Your submission "${sub.title}" was approved`
+              : `Updates requested for "${sub.title}"`,
+          intro:
+            decision === "approved"
+              ? `${state.account.companyName} approved your deliverable for ${campaign?.title || "our campaign"}. Your payout has been queued to your creator wallet.`
+              : `${state.account.companyName} reviewed your deliverable for ${campaign?.title || "our campaign"} and requested adjustments before approval.`,
+          details: [
+            { label: "Campaign", value: campaign?.title || "Campaign Deliverable" },
+            { label: "Platform", value: sub.platform },
+            ...(decision === "approved"
+              ? [{ label: "Queued Payout", value: `$${sub.payoutAmount.toLocaleString()}` }]
+              : []),
+            ...(note?.trim() ? [{ label: "Reviewer Note", value: note.trim() }] : []),
+          ],
+          ctaLabel: "Open creator workspace",
+          ctaUrl: "https://agaseke.me",
+        });
+
+        void sendEmailViaWorker({
+          toEmail: creator.email,
+          subject:
+            decision === "approved"
+              ? `${state.account.companyName} approved "${sub.title}" ($${sub.payoutAmount})`
+              : `${state.account.companyName}: revision needed on "${sub.title}"`,
+          textBody: branded.textBody,
+          htmlBody: branded.htmlBody,
+          category: "submission-review",
+          brandUsername: branded.brandUsername,
+          companyName: branded.companyName,
+          replyToEmail: branded.replyToEmail,
+        }).catch(() => {});
+      }
     },
     [isFirebaseLive, firebaseUser, state.submissions, state.creators, state.campaigns, state.account, writeActivity, notify]
   );
@@ -1267,7 +1369,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       const code = generateLinkCode(creator.handle);
       const shortUrl = `https://agsk.me/r/${campaign.slug}/${code}`;
-      const destUrl = campaign.destinationUrl || `https://kinyapay.rw/${campaign.slug}`;
+      const fallbackHost = state.account.domain?.trim() || "brands.agaseke.me";
+      const destUrl = campaign.destinationUrl || `https://${fallbackHost}/${campaign.slug}`;
 
       if (isFirebaseLive && firebaseUser) {
         const uid = firebaseUser.uid;
@@ -1390,6 +1493,46 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           : "Application declined.",
         decision === "accepted" ? "success" : "default"
       );
+
+      if (creator.email) {
+        const branded = buildBrandedEmail({
+          account: state.account,
+          recipientName: creator.name,
+          eyebrow: decision === "accepted" ? "Application Accepted" : "Application Update",
+          heading:
+            decision === "accepted"
+              ? `Welcome to "${campaign.title}"`
+              : `Update regarding "${campaign.title}"`,
+          intro:
+            decision === "accepted"
+              ? `${state.account.companyName} accepted your application. Your unique attribution tracking link is active and ready for your deliverables.`
+              : `Thank you for applying to ${campaign.title} with ${state.account.companyName}. We are unable to include your channel in this batch, and we'll keep your profile for future briefs.`,
+          details:
+            decision === "accepted"
+              ? [
+                  { label: "Campaign", value: campaign.title },
+                  { label: "Tracking Link", value: shortUrl },
+                  { label: "Payout Rate", value: `$${campaign.payoutRate}` },
+                ]
+              : [{ label: "Campaign", value: campaign.title }],
+          ctaLabel: decision === "accepted" ? "View brief & tracking link" : undefined,
+          ctaUrl: decision === "accepted" ? shortUrl : undefined,
+        });
+
+        void sendEmailViaWorker({
+          toEmail: creator.email,
+          subject:
+            decision === "accepted"
+              ? `${state.account.companyName} accepted your application for ${campaign.title}`
+              : `${state.account.companyName}: application update for ${campaign.title}`,
+          textBody: branded.textBody,
+          htmlBody: branded.htmlBody,
+          category: "application-response",
+          brandUsername: branded.brandUsername,
+          companyName: branded.companyName,
+          replyToEmail: branded.replyToEmail,
+        }).catch(() => {});
+      }
     },
     [isFirebaseLive, firebaseUser, state.applications, state.creators, state.campaigns, state.account, writeActivity, notify]
   );
@@ -1410,7 +1553,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       const code = generateLinkCode(creator.handle);
       const now = new Date().toISOString();
-      const destUrl = campaign.destinationUrl || `https://kinyapay.rw/${campaign.slug}`;
+      const fallbackHost = state.account.domain?.trim() || "brands.agaseke.me";
+      const destUrl = campaign.destinationUrl || `https://${fallbackHost}/${campaign.slug}`;
       const link: TrackingLink = {
         id: `lnk_${Date.now()}_${code}`,
         campaignId,
@@ -1588,7 +1732,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const inviteCreatorToCampaign = useCallback(
     (creatorId: string, campaignId: string) => {
-      generateTrackingLink(campaignId, creatorId);
+      const link = generateTrackingLink(campaignId, creatorId);
       const creator = state.creators.find((c) => c.id === creatorId);
       const campaign = state.campaigns.find((c) => c.id === campaignId);
       if (creator && campaign) {
@@ -1599,6 +1743,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           `${creator.name} → ${campaign.title}`,
           `Sent campaign invite via agaseke.me to @${creator.handle} and issued unique tracking link.`
         );
+
+        if (creator.email) {
+          const branded = buildBrandedEmail({
+            account: state.account,
+            recipientName: creator.name,
+            eyebrow: "Campaign Invitation",
+            heading: `Collaborate with ${state.account.companyName}`,
+            intro: campaign.brief,
+            details: [
+              { label: "Campaign", value: campaign.title },
+              { label: "Format", value: campaign.type.toUpperCase() },
+              { label: "Payout Rate", value: `$${campaign.payoutRate}` },
+              ...(link ? [{ label: "Your Unique Link", value: link.shortUrl }] : []),
+            ],
+            ctaLabel: "Open campaign brief",
+            ctaUrl: link?.shortUrl || "https://agaseke.me",
+          });
+
+          void sendEmailViaWorker({
+            toEmail: creator.email,
+            subject: `${state.account.companyName} invited you to "${campaign.title}"`,
+            textBody: branded.textBody,
+            htmlBody: branded.htmlBody,
+            category: "campaign-invite",
+            brandUsername: branded.brandUsername,
+            companyName: branded.companyName,
+            replyToEmail: branded.replyToEmail,
+          }).catch(() => {});
+        }
       }
     },
     [generateTrackingLink, state.creators, state.campaigns, state.account, writeActivity]
@@ -1618,14 +1791,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const initials = ((words[0]?.[0] || "C") + (words[1]?.[0] || words[0]?.[1] || "")).toUpperCase();
       const inviteCode = `INV-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
       const inviteId = `inv_${Date.now()}`;
+      const linkedCampaign = input.campaignId
+        ? state.campaigns.find((c) => c.id === input.campaignId)
+        : undefined;
+      const inviteUrl = `https://agaseke.me/invite/${inviteCode}`;
+
+      const branded = buildBrandedEmail({
+        account: state.account,
+        recipientName: input.name.trim(),
+        eyebrow: "Creator Partnership Invitation",
+        heading: `${state.account.companyName} invited you to partner`,
+        intro: linkedCampaign
+          ? `We'd love to collaborate with you on "${linkedCampaign.title}". Sign in with Google using your private invite code to access the brief and your tracking link.`
+          : `${state.account.companyName} uses Agaseke to run creator briefs, approve deliverables, and send fast payouts. Accept your invite below to join our creator roster.`,
+        details: [
+          { label: "Invite Code", value: inviteCode },
+          { label: "Platform", value: input.platform },
+          ...(linkedCampaign ? [{ label: "Campaign", value: linkedCampaign.title }] : []),
+        ],
+        ctaLabel: "Accept creator invitation",
+        ctaUrl: inviteUrl,
+        closingNote: "Use Google Sign-In on agaseke.me to verify your creator profile and claim this invitation.",
+      });
 
       let sesMessageId = "";
       try {
         const emailRes = await sendEmailViaWorker({
           toEmail: input.email.trim(),
-          subject: `${state.account.companyName} invited you to collaborate on agaseke.me`,
-          textBody: `Hi ${input.name.trim()}, ${state.account.companyName} invited you to join their creator campaign on Agaseke. Claim your invite code ${inviteCode} at https://agaseke.me/invite/${inviteCode} using Google Sign-In.`,
+          subject: `${state.account.companyName} invited you to collaborate`,
+          textBody: branded.textBody,
+          htmlBody: branded.htmlBody,
           category: "creator-invite",
+          brandUsername: branded.brandUsername,
+          companyName: branded.companyName,
+          replyToEmail: branded.replyToEmail,
         });
         sesMessageId = emailRes.messageId;
       } catch {
@@ -1999,6 +2198,147 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [isFirebaseLive, firebaseUser, state.account, writeActivity, notify]
   );
 
+  const updateBrandKit = useCallback(
+    (input: {
+      companyName: string;
+      username: string;
+      logoUrl?: string;
+      primaryColor: string;
+      secondaryColor?: string;
+      tagline?: string;
+      replyToEmail?: string;
+    }) => {
+      const safeName = sanitizeCompanyDisplayName(input.companyName);
+      const safeUsername = sanitizeBrandUsername(input.username || safeName);
+      const safePrimary = normalizeHexColor(input.primaryColor, DEFAULT_BRAND_COLOR);
+      const safeSecondary = normalizeHexColor(input.secondaryColor, "#0A0A0A");
+      const safeLogo = input.logoUrl?.trim() && isSafeLogoUrl(input.logoUrl.trim())
+        ? input.logoUrl.trim().slice(0, 500)
+        : undefined;
+      const safeTagline = (input.tagline || "").trim().slice(0, 140) || undefined;
+      const safeReplyTo = (input.replyToEmail || state.account.email).trim().slice(0, 160);
+
+      if (isFirebaseLive && firebaseUser) {
+        const uid = firebaseUser.uid;
+        void updateDoc(doc(db, "brands", uid), {
+          companyName: safeName.slice(0, 120),
+          username: safeUsername,
+          primaryColor: safePrimary,
+          secondaryColor: safeSecondary,
+          logoUrl: safeLogo || "",
+          tagline: safeTagline || "",
+          replyToEmail: safeReplyTo,
+          updatedAt: serverTimestamp(),
+        }).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `brands/${uid}`));
+      } else {
+        setState((prev) => ({
+          ...prev,
+          account: {
+            ...prev.account,
+            companyName: safeName,
+            username: safeUsername,
+            logoUrl: safeLogo,
+            primaryColor: safePrimary,
+            secondaryColor: safeSecondary,
+            tagline: safeTagline,
+            replyToEmail: safeReplyTo,
+          },
+        }));
+      }
+
+      writeActivity(
+        state.account,
+        "account",
+        "Brand kit updated",
+        formatBrandSenderEmail(safeUsername),
+        `Updated white-label portal & sender identity to "${safeName}" <${formatBrandSenderEmail(safeUsername)}> (${safePrimary}).`
+      );
+      notify("Brand kit and email identity saved.", "success");
+    },
+    [isFirebaseLive, firebaseUser, state.account, writeActivity, notify]
+  );
+
+  const sendBrandedTestEmail = useCallback(
+    async (
+      toEmail: string,
+      templateKind: "invite" | "approval" | "accepted"
+    ): Promise<{ fromEmail: string; messageId: string; queuedLocalPreview?: boolean }> => {
+      const cleanTo = toEmail.trim();
+      const activeCmp = state.campaigns[0];
+      const branded =
+        templateKind === "approval"
+          ? buildBrandedEmail({
+              account: state.account,
+              recipientName: "Kigali Creator",
+              eyebrow: "Deliverable Approved",
+              heading: `Your submission for "${activeCmp?.title || "Launch Campaign"}" is approved`,
+              intro: `${state.account.companyName} approved your deliverable. Payout funds have been released to your creator wallet.`,
+              details: [
+                { label: "Campaign", value: activeCmp?.title || "Launch Campaign" },
+                { label: "Approved Payout", value: `$${activeCmp?.payoutRate || 350}` },
+                { label: "Sender Identity", value: formatBrandSenderEmail(state.account.username) },
+              ],
+              ctaLabel: "Open payout receipt",
+              ctaUrl: "https://agaseke.me",
+            })
+          : templateKind === "accepted"
+          ? buildBrandedEmail({
+              account: state.account,
+              recipientName: "Kigali Creator",
+              eyebrow: "Application Accepted",
+              heading: `You're enrolled in "${activeCmp?.title || "Creator Campaign"}"`,
+              intro: `${state.account.companyName} accepted your campaign pitch. Share your unique tracking link across your deliverables to attribute clicks and conversions.`,
+              details: [
+                { label: "Campaign", value: activeCmp?.title || "Creator Campaign" },
+                { label: "Tracking Link", value: `https://agsk.me/r/${activeCmp?.slug || "launch"}/demo99` },
+                { label: "Payout Rate", value: `$${activeCmp?.payoutRate || 350}` },
+              ],
+              ctaLabel: "Open creator brief",
+              ctaUrl: "https://agaseke.me",
+            })
+          : buildBrandedEmail({
+              account: state.account,
+              recipientName: "Kigali Creator",
+              eyebrow: "Creator Partnership Invitation",
+              heading: `${state.account.companyName} invited you to collaborate`,
+              intro: `${state.account.companyName} invited you to join our creator partner roster on Agaseke. Review our brand kit and claim your unique tracking link.`,
+              details: [
+                { label: "Campaign", value: activeCmp?.title || "Partner Program" },
+                { label: "Invite Code", value: "INV-PREVIEW" },
+                { label: "Sender Identity", value: formatBrandSenderEmail(state.account.username) },
+              ],
+              ctaLabel: "Accept creator invitation",
+              ctaUrl: "https://agaseke.me/invite/INV-PREVIEW",
+            });
+
+      const res = await sendEmailViaWorker({
+        toEmail: cleanTo,
+        subject: `[Test] ${state.account.companyName} · ${branded.senderEmail}`,
+        textBody: branded.textBody,
+        htmlBody: branded.htmlBody,
+        category: "brand-kit-preview",
+        brandUsername: branded.brandUsername,
+        companyName: branded.companyName,
+        replyToEmail: branded.replyToEmail,
+      });
+
+      writeActivity(
+        state.account,
+        "account",
+        "Branded test email sent",
+        cleanTo,
+        `Dispatched ${templateKind} template from ${res.fromEmail || branded.fromHeader} (${res.messageId}).`
+      );
+      notify(`Test email queued from ${res.fromEmail || branded.fromHeader}.`, "success");
+      return {
+        fromEmail: res.fromEmail || branded.fromHeader,
+        messageId: res.messageId,
+        queuedLocalPreview: res.queuedLocalPreview,
+      };
+    },
+    [state.account, state.campaigns, writeActivity, notify]
+  );
+
   return (
     <AppContext.Provider
       value={{
@@ -2031,6 +2371,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setDefaultPaymentMethod,
         removePaymentMethod,
         updateBillingDetails,
+        updateBrandKit,
+        sendBrandedTestEmail,
         logCustomActivity,
       }}
     >

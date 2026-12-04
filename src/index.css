@@ -15,6 +15,13 @@
   --color-line-subtle: #F0F0F0;
 }
 
+:root {
+  --brand-primary: #FF0000;
+  --brand-primary-hover: #D90000;
+  --brand-primary-fg: #FFFFFF;
+  --brand-primary-soft: rgba(255, 0, 0, 0.08);
+}
+
 @layer base {
   html {
     font-family: var(--font-sans);
@@ -37,7 +44,7 @@
   }
 
   *:focus-visible {
-    outline: 2px solid #FF0000;
+    outline: 2px solid var(--brand-primary, #FF0000);
     outline-offset: 2px;
   }
 }

@@ -22,6 +22,9 @@ interface EmailQueueJob {
   textBody: string;
   htmlBody?: string;
   category: string;
+  brandUsername?: string;
+  companyName?: string;
+  replyToEmail?: string;
 }
 
 interface ClickEventJob {
@@ -64,6 +67,36 @@ function isAuthorizedServerCall(request: Request, env: Env): boolean {
 
 function sanitizeKeySegment(segment: string): string {
   return segment.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120);
+}
+
+function resolveBrandFromEmail(
+  env: Env,
+  brandUsername?: string,
+  companyName?: string
+): string {
+  const rawUser = (brandUsername || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, "")
+    .replace(/^[._-]+|[._-]+$/g, "")
+    .slice(0, 50);
+  if (!/^[a-z0-9][a-z0-9._-]{1,48}[a-z0-9]$/.test(rawUser)) {
+    return env.SES_FROM_EMAIL;
+  }
+  const safeCompany = (companyName || rawUser)
+    .replace(/[\r\n"<>]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
+  const domain = "brands.agaseke.me";
+  return safeCompany ? `"${safeCompany}" <${rawUser}@${domain}>` : `${rawUser}@${domain}`;
+}
+
+function sanitizeReplyTo(replyToEmail?: string): string | undefined {
+  if (!replyToEmail || /[\r\n]/.test(replyToEmail)) return undefined;
+  const trimmed = replyToEmail.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) return undefined;
+  return trimmed.slice(0, 160);
 }
 
 function isBotTraffic(request: Request): boolean {
@@ -180,6 +213,8 @@ export default {
       if (!body.toEmail || !body.subject || !body.textBody) {
         return Response.json({ error: "Missing email parameters" }, { status: 400 });
       }
+      const fromEmail = resolveBrandFromEmail(env, body.brandUsername, body.companyName);
+      const replyToEmail = sanitizeReplyTo(body.replyToEmail);
 
       if (url.searchParams.get("async") === "true" && env.EMAIL_QUEUE) {
         await env.EMAIL_QUEUE.send({
@@ -188,15 +223,19 @@ export default {
           textBody: body.textBody,
           htmlBody: body.htmlBody,
           category: body.category || "notification",
+          brandUsername: body.brandUsername,
+          companyName: body.companyName,
+          replyToEmail,
         });
-        return Response.json({ queued: true, provider: "amazon-ses-queue" });
+        return Response.json({ queued: true, provider: "amazon-ses-queue", fromEmail });
       }
 
       const result = await sendViaAmazonSes({
         accessKeyId: env.AWS_ACCESS_KEY_ID,
         secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
         region: env.AWS_SES_REGION,
-        fromEmail: env.SES_FROM_EMAIL,
+        fromEmail,
+        replyToEmail,
         toEmail: body.toEmail,
         subject: body.subject,
         textBody: body.textBody,
@@ -206,6 +245,7 @@ export default {
       return Response.json({
         sent: true,
         messageId: result.messageId,
+        fromEmail,
         provider: "amazon-ses",
       });
     }
@@ -261,7 +301,8 @@ export default {
             accessKeyId: env.AWS_ACCESS_KEY_ID,
             secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
             region: env.AWS_SES_REGION,
-            fromEmail: env.SES_FROM_EMAIL,
+            fromEmail: resolveBrandFromEmail(env, job.brandUsername, job.companyName),
+            replyToEmail: sanitizeReplyTo(job.replyToEmail),
             toEmail: job.toEmail,
             subject: job.subject,
             textBody: job.textBody,

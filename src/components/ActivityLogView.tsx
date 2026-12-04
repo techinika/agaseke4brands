@@ -39,7 +39,7 @@ export function ActivityLogView() {
 
   const handleExport = () => {
     downloadCsv(
-      "agaseke-brands-activity-log.csv",
+      `${state.account.username || "brand"}-activity-log.csv`,
       ["Timestamp", "Actor", "Role", "Category", "Action", "Target", "Detail", "IP"],
       filtered.map((e) => [
         e.timestamp,

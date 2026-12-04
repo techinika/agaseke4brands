@@ -30,6 +30,7 @@ import {
   formatRelativeTime,
   formatShortDate,
 } from "../lib/format";
+import { resolveBrandTheme } from "../lib/brandKit";
 import { CreatorAvatar, ResilientImage } from "./BrandMark";
 import type { SubmissionStatus } from "../types";
 
@@ -57,6 +58,7 @@ export function CampaignDetailView({
     notify,
   } = useApp();
 
+  const brandTheme = resolveBrandTheme(state.account);
   const [subTab, setSubTab] = useState<CampaignSubTab>(initialSubTab);
   const [subStatusFilter, setSubStatusFilter] = useState<"all" | SubmissionStatus>("all");
   const [rejectingId, setRejectingId] = useState<string | null>(null);
@@ -105,7 +107,7 @@ export function CampaignDetailView({
         <button
           type="button"
           onClick={onBack}
-          className="mt-4 text-sm font-medium text-[#FF0000]"
+          className="mt-4 text-sm font-medium text-[var(--brand-primary)]"
         >
           ← Back to campaigns
         </button>
@@ -210,7 +212,7 @@ export function CampaignDetailView({
             <button
               type="button"
               onClick={() => updateCampaignStatus(campaign.id, "active")}
-              className="inline-flex items-center gap-1.5 rounded-md bg-[#FF0000] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#D90000] transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-md bg-[var(--brand-primary)] px-3.5 py-2 text-xs font-medium text-[var(--brand-primary-fg)] hover:bg-[var(--brand-primary-hover)] transition-colors whitespace-nowrap"
             >
               <Play className="w-3.5 h-3.5" />
               Publish live
@@ -320,10 +322,12 @@ export function CampaignDetailView({
               >
                 {tab.label}
                 {tab.alert > 0 && (
-                  <span className="ml-1.5 font-mono text-xs text-[#FF0000]">· {tab.alert} new</span>
+                  <span className="ml-1.5 font-mono text-xs text-[var(--brand-primary)]">
+                    · {tab.alert} new
+                  </span>
                 )}
                 {active && (
-                  <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#FF0000]" />
+                  <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[var(--brand-primary)]" />
                 )}
               </button>
             );
@@ -563,7 +567,7 @@ export function CampaignDetailView({
             <div className="min-w-0">
               <p className="text-xs font-medium text-[#0A0A0A]">Destination URL</p>
               <p className="font-mono text-xs text-[#525252] truncate mt-0.5">
-                {campaign.destinationUrl || `https://kinyapay.rw/${campaign.slug}`}
+                {campaign.destinationUrl || `https://${state.account.domain || "brands.agaseke.me"}/${campaign.slug}`}
               </p>
             </div>
             <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
@@ -584,7 +588,7 @@ export function CampaignDetailView({
                 type="button"
                 disabled={!selectedCreatorForLink}
                 onClick={handleIssueLink}
-                className="h-9 rounded-md bg-[#FF0000] px-3.5 text-xs font-medium text-white hover:bg-[#D90000] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+                className="h-9 rounded-md bg-[var(--brand-primary)] px-3.5 text-xs font-medium text-[var(--brand-primary-fg)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
               >
                 Generate link
               </button>
@@ -803,9 +807,9 @@ export function CampaignDetailView({
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={campaign.series} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
                   <defs>
-                    <linearGradient id="cmpRedFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#FF0000" stopOpacity={0.14} />
-                      <stop offset="100%" stopColor="#FF0000" stopOpacity={0} />
+                    <linearGradient id="cmpBrandFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={brandTheme.primary} stopOpacity={0.16} />
+                      <stop offset="100%" stopColor={brandTheme.primary} stopOpacity={0} />
                     </linearGradient>
                   </defs>
                   <CartesianGrid stroke="#F0F0F0" vertical={false} />
@@ -821,7 +825,7 @@ export function CampaignDetailView({
                       fontFamily: "IBM Plex Mono, monospace",
                     }}
                   />
-                  <Area type="monotone" dataKey="clicks" stroke="#FF0000" strokeWidth={2} fill="url(#cmpRedFill)" />
+                  <Area type="monotone" dataKey="clicks" stroke={brandTheme.primary} strokeWidth={2} fill="url(#cmpBrandFill)" />
                   <Area type="monotone" dataKey="conversions" stroke="#0A0A0A" strokeWidth={1.75} fill="none" />
                 </AreaChart>
               </ResponsiveContainer>
@@ -858,7 +862,7 @@ export function CampaignDetailView({
                         </div>
                         <div className="mt-2 h-1.5 bg-[#F0F0F0] rounded-full overflow-hidden">
                           <div
-                            className="h-full bg-[#FF0000] rounded-full"
+                            className="h-full bg-[var(--brand-primary)] rounded-full"
                             style={{ width: `${Math.max(2, share)}%` }}
                           />
                         </div>
@@ -908,7 +912,7 @@ export function CampaignDetailView({
                         href={url}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1.5 font-mono text-xs text-[#0A0A0A] hover:text-[#FF0000] break-all"
+                        className="inline-flex items-center gap-1.5 font-mono text-xs text-[#0A0A0A] hover:text-[var(--brand-primary)] break-all"
                       >
                         <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                         {url}

@@ -10,6 +10,7 @@ import {
 } from "recharts";
 import { ArrowRight, Loader2, Sparkles } from "lucide-react";
 import { useApp } from "../context/AppContext";
+import { resolveBrandTheme } from "../lib/brandKit";
 import { formatCurrency } from "../lib/format";
 import type {
   AiOptimizationResult,
@@ -25,6 +26,7 @@ interface AiStudioViewProps {
 
 export function AiStudioView({ onCreateFromPlan }: AiStudioViewProps) {
   const { state, logCustomActivity } = useApp();
+  const brandTheme = resolveBrandTheme(state.account);
   const [mode, setMode] = useState<"planner" | "optimizer">("planner");
 
   // Planner form state
@@ -319,7 +321,7 @@ export function AiStudioView({ onCreateFromPlan }: AiStudioViewProps) {
             <button
               type="submit"
               disabled={planLoading}
-              className="w-full h-11 rounded-md bg-[#FF0000] text-sm font-medium text-white hover:bg-[#D90000] disabled:opacity-60 inline-flex items-center justify-center gap-2 transition-colors"
+              className="w-full h-11 rounded-md bg-[var(--brand-primary)] text-sm font-medium text-[var(--brand-primary-fg)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-60 inline-flex items-center justify-center gap-2 transition-colors"
             >
               {planLoading ? (
                 <>
@@ -381,7 +383,7 @@ export function AiStudioView({ onCreateFromPlan }: AiStudioViewProps) {
                         brief: plan.suggestedBrief,
                       })
                     }
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[#0A0A0A] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#FF0000] transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#0A0A0A] px-3.5 py-2 text-xs font-medium text-white hover:bg-[var(--brand-primary)] hover:text-[var(--brand-primary-fg)] transition-colors whitespace-nowrap shrink-0"
                   >
                     Turn into campaign
                     <ArrowRight className="w-3.5 h-3.5" />
@@ -453,7 +455,7 @@ export function AiStudioView({ onCreateFromPlan }: AiStudioViewProps) {
                             fontSize: "12px",
                           }}
                         />
-                        <Bar dataKey="percentage" fill="#FF0000" radius={[0, 4, 4, 0]} barSize={18} />
+                        <Bar dataKey="percentage" fill={brandTheme.primary} radius={[0, 4, 4, 0]} barSize={18} />
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
@@ -536,7 +538,7 @@ export function AiStudioView({ onCreateFromPlan }: AiStudioViewProps) {
               type="button"
               disabled={optLoading}
               onClick={runOptimizer}
-              className="h-10 rounded-md bg-[#FF0000] px-4 text-xs font-medium text-white hover:bg-[#D90000] disabled:opacity-60 inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+              className="h-10 rounded-md bg-[var(--brand-primary)] px-4 text-xs font-medium text-[var(--brand-primary-fg)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-60 inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
             >
               {optLoading ? (
                 <>
@@ -594,7 +596,7 @@ export function AiStudioView({ onCreateFromPlan }: AiStudioViewProps) {
                           <span
                             className={`mr-2 text-xs font-mono ${
                               item.priority.toLowerCase() === "high"
-                                ? "text-[#FF0000]"
+                                ? "text-[var(--brand-primary)]"
                                 : "text-[#737373]"
                             }`}
                           >

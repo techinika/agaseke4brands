@@ -93,7 +93,7 @@ export function CampaignsView({ onSelectCampaign, onOpenCreate }: CampaignsViewP
             <button
               type="button"
               onClick={onOpenCreate}
-              className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-[#FF0000] px-4 py-2 text-xs font-medium text-white hover:bg-[#D90000] transition-colors"
+              className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-[var(--brand-primary)] px-4 py-2 text-xs font-medium text-[var(--brand-primary-fg)] hover:bg-[var(--brand-primary-hover)] transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
               New campaign
@@ -133,7 +133,7 @@ export function CampaignsView({ onSelectCampaign, onOpenCreate }: CampaignsViewP
                       className="hover:bg-[#FAFAFA] transition-colors cursor-pointer group"
                     >
                       <td className="py-4 pl-5 pr-4">
-                        <p className="font-medium text-[#0A0A0A] group-hover:text-[#FF0000] transition-colors">
+                        <p className="font-medium text-[#0A0A0A] group-hover:text-[var(--brand-primary)] transition-colors">
                           {cmp.title}
                         </p>
                         <p className="text-xs text-[#737373] mt-0.5">
@@ -142,7 +142,7 @@ export function CampaignsView({ onSelectCampaign, onOpenCreate }: CampaignsViewP
                             <>
                               {" "}
                               <span aria-hidden="true">·</span>{" "}
-                              <span className="text-[#FF0000] font-medium">
+                              <span className="text-[var(--brand-primary)] font-medium">
                                 {pending} pending review
                               </span>
                             </>

@@ -10,12 +10,14 @@ export interface SesEmailResult {
   queuedLocalPreview?: boolean;
   provider: string;
   messageId: string;
+  fromEmail?: string;
+  replyTo?: string;
 }
 
 export async function uploadFileToR2(
   file: File,
   brandId: string,
-  folder: "campaign-assets" | "submission-proofs" = "campaign-assets"
+  folder: "campaign-assets" | "submission-proofs" | "brand-logos" = "campaign-assets"
 ): Promise<R2UploadResult> {
   const res = await fetch("/api/r2/upload", {
     method: "PUT",
@@ -41,6 +43,9 @@ export async function sendEmailViaWorker(params: {
   textBody: string;
   htmlBody?: string;
   category: string;
+  brandUsername?: string;
+  companyName?: string;
+  replyToEmail?: string;
 }): Promise<SesEmailResult> {
   const res = await fetch("/api/email/send", {
     method: "POST",

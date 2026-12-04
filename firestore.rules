@@ -96,12 +96,24 @@ service cloud.firestore {
           'walletBalance', 'escrowedBalance', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'ownerUid', 'companyName', 'domain', 'industry', 'location',
-          'planId', 'billingCycle', 'renewalDate', 'walletBalance',
+          'ownerUid', 'companyName', 'username', 'logoUrl', 'primaryColor',
+          'secondaryColor', 'tagline', 'replyToEmail', 'domain', 'industry',
+          'location', 'planId', 'billingCycle', 'renewalDate', 'walletBalance',
           'escrowedBalance', 'seatsUsed', 'createdAt', 'updatedAt'
         ]) &&
         data.ownerUid is string && data.ownerUid == request.auth.uid &&
         data.companyName is string && data.companyName.size() >= 2 && data.companyName.size() <= 120 &&
+        (!('username' in data) || (
+          data.username is string &&
+          data.username.size() >= 3 &&
+          data.username.size() <= 50 &&
+          data.username.matches('^[a-z0-9][a-z0-9._-]{1,48}[a-z0-9]$')
+        )) &&
+        (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 500)) &&
+        (!('primaryColor' in data) || (data.primaryColor is string && data.primaryColor.matches('^#[0-9A-Fa-f]{6}$'))) &&
+        (!('secondaryColor' in data) || (data.secondaryColor is string && data.secondaryColor.matches('^#[0-9A-Fa-f]{6}$'))) &&
+        (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 140)) &&
+        (!('replyToEmail' in data) || (data.replyToEmail is string && data.replyToEmail.size() <= 160)) &&
         (!('domain' in data) || (data.domain is string && data.domain.size() <= 120)) &&
         data.industry is string && data.industry.size() >= 2 && data.industry.size() <= 80 &&
         (!('location' in data) || (data.location is string && data.location.size() <= 100)) &&
@@ -415,7 +427,8 @@ service cloud.firestore {
         (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'companyName', 'domain', 'industry', 'location',
+            'companyName', 'username', 'logoUrl', 'primaryColor', 'secondaryColor',
+            'tagline', 'replyToEmail', 'domain', 'industry', 'location',
             'planId', 'billingCycle', 'renewalDate',
             'walletBalance', 'escrowedBalance', 'updatedAt'
           ])

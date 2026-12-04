@@ -32,6 +32,12 @@
       "properties": {
         "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
         "companyName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 50, "pattern": "^[a-z0-9][a-z0-9._-]{1,48}[a-z0-9]$" },
+        "logoUrl": { "type": "string", "maxLength": 500 },
+        "primaryColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "secondaryColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "tagline": { "type": "string", "maxLength": 140 },
+        "replyToEmail": { "type": "string", "maxLength": 160 },
         "domain": { "type": "string", "maxLength": 120 },
         "industry": { "type": "string", "minLength": 2, "maxLength": 80 },
         "location": { "type": "string", "maxLength": 100 },

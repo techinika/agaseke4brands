@@ -310,7 +310,7 @@ export function CreatorsView() {
                             setSelectedCreator(cr);
                             setInviteCampaignId(openCampaigns[0]?.id || "");
                           }}
-                          className="text-xs font-medium text-[#0A0A0A] hover:text-[#FF0000] transition-colors whitespace-nowrap"
+                          className="text-xs font-medium text-[#0A0A0A] hover:text-[var(--brand-primary)] transition-colors whitespace-nowrap"
                         >
                           Invite
                         </button>
@@ -454,7 +454,7 @@ export function CreatorsView() {
                     if (!inviteCampaignId) return;
                     inviteCreatorToCampaign(activeCreator.id, inviteCampaignId);
                   }}
-                  className="w-full h-10 rounded-md bg-[#FF0000] text-sm font-medium text-white hover:bg-[#D90000] disabled:opacity-40 transition-colors"
+                  className="w-full h-10 rounded-md bg-[var(--brand-primary)] text-sm font-medium text-[var(--brand-primary-fg)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 transition-colors"
                 >
                   Send campaign invite
                 </button>
@@ -519,7 +519,11 @@ export function CreatorsView() {
                   Invite creator you work with
                 </h3>
                 <p className="text-xs text-[#737373] mt-0.5">
-                  They onboard on agaseke.me and appear directly in your workspace.
+                  Sends a branded email from{" "}
+                  <span className="font-mono text-[#0A0A0A]">
+                    {state.account.username}@brands.agaseke.me
+                  </span>{" "}
+                  with your brand kit.
                 </p>
               </div>
               <button
@@ -537,8 +541,12 @@ export function CreatorsView() {
                 <p className="text-sm text-[#0A0A0A]">
                   {createdSesRef && !createdSesRef.startsWith("local-ses-") ? (
                     <>
-                      Amazon SES email dispatched to <span className="font-medium">{extName}</span>{" "}
-                      (<span className="font-mono text-xs text-[#737373]">{createdSesRef}</span>).
+                      Branded email dispatched from{" "}
+                      <span className="font-mono text-xs">
+                        {state.account.username}@brands.agaseke.me
+                      </span>{" "}
+                      to <span className="font-medium">{extName}</span> (
+                      <span className="font-mono text-xs text-[#737373]">{createdSesRef}</span>).
                     </>
                   ) : (
                     <>
@@ -557,7 +565,7 @@ export function CreatorsView() {
                       navigator.clipboard?.writeText(createdInviteUrl).catch(() => {});
                       notify("Copied invite link.");
                     }}
-                    className="text-xs font-medium text-[#FF0000] shrink-0"
+                    className="text-xs font-medium text-[var(--brand-primary)] shrink-0"
                   >
                     Copy
                   </button>
@@ -699,7 +707,7 @@ export function CreatorsView() {
                   <button
                     type="submit"
                     disabled={sendingInvite}
-                    className="h-9 rounded-md bg-[#FF0000] px-4 text-xs font-medium text-white hover:bg-[#D90000] disabled:opacity-60 transition-colors inline-flex items-center gap-1.5"
+                    className="h-9 rounded-md bg-[var(--brand-primary)] px-4 text-xs font-medium text-[var(--brand-primary-fg)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-60 transition-colors inline-flex items-center gap-1.5"
                   >
                     {sendingInvite && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                     {sendingInvite ? "Sending..." : "Send invite"}

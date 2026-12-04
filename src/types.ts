@@ -22,11 +22,18 @@ export type WorkspaceTab =
   | "creators"
   | "ai"
   | "billing"
+  | "brandkit"
   | "activity";
 
 export interface BrandAccount {
   id: string;
   companyName: string;
+  username: string;
+  logoUrl?: string;
+  primaryColor: string;
+  secondaryColor?: string;
+  tagline?: string;
+  replyToEmail?: string;
   domain: string;
   contactName: string;
   email: string;

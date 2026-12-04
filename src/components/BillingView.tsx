@@ -117,7 +117,7 @@ export function BillingView() {
           <button
             type="button"
             onClick={() => setTopUpOpen(true)}
-            className="w-fit inline-flex items-center gap-1.5 rounded-md bg-[#FF0000] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#D90000] transition-colors"
+            className="w-fit inline-flex items-center gap-1.5 rounded-md bg-[var(--brand-primary)] px-3.5 py-2 text-xs font-medium text-[var(--brand-primary-fg)] hover:bg-[var(--brand-primary-hover)] transition-colors"
           >
             <Plus className="w-3.5 h-3.5" />
             Top up funds
@@ -249,7 +249,7 @@ export function BillingView() {
             <button
               type="button"
               onClick={() => setAddPmOpen(true)}
-              className="inline-flex items-center gap-1 text-xs font-medium text-[#FF0000] hover:text-[#D90000]"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--brand-primary)] hover:text-[var(--brand-primary-hover)]"
             >
               <Plus className="w-3.5 h-3.5" />
               Add method
@@ -412,6 +412,7 @@ export function BillingView() {
                         downloadInvoiceReceipt({
                           ...inv,
                           companyName: account.companyName,
+                          brandUsername: account.username,
                           billingAddress: account.billingAddress,
                           taxId: account.taxId,
                           email: account.email,
@@ -501,7 +502,7 @@ export function BillingView() {
               </div>
               <button
                 type="submit"
-                className="w-full h-10 rounded-md bg-[#FF0000] text-sm font-medium text-white hover:bg-[#D90000] transition-colors"
+                className="w-full h-10 rounded-md bg-[var(--brand-primary)] text-sm font-medium text-[var(--brand-primary-fg)] hover:bg-[var(--brand-primary-hover)] transition-colors"
               >
                 Add {formatCurrency(Number(topUpAmount) || 0)}
               </button>

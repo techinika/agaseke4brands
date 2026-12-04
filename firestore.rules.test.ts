@@ -97,4 +97,12 @@ export const DIRTY_DOZEN_CASES = [
     payload: { role: "admin" },
     expected: "PERMISSION_DENIED",
   },
+  {
+    name: "13. Brand Kit sender handle & hex color validation rejection",
+    auth: { uid: "brand_1", email: "growth@company.com", email_verified: true },
+    operation: "update",
+    path: "brands/brand_1",
+    payload: { username: "spoof@evil.com", primaryColor: "javascript:alert(1)" },
+    expected: "PERMISSION_DENIED",
+  },
 ];

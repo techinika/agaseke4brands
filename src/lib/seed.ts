@@ -86,6 +86,11 @@ export const INITIAL_STATE: AppState = {
   account: {
     id: "brand_kinyacraft",
     companyName: "Kinya Pay & Roasters",
+    username: "kinyapay",
+    primaryColor: "#0F766E",
+    secondaryColor: "#0A0A0A",
+    tagline: "Zero-fee merchant payments & single-origin Rwandan coffee",
+    replyToEmail: "aline@kinyapay.rw",
     domain: "kinyapay.rw",
     contactName: "Aline Uwimana",
     email: "aline@kinyapay.rw",

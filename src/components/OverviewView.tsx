@@ -15,6 +15,7 @@ import {
   formatNumber,
   formatRelativeTime,
 } from "../lib/format";
+import { resolveBrandTheme } from "../lib/brandKit";
 import { CreatorAvatar } from "./BrandMark";
 import type { CampaignType, WorkspaceTab } from "../types";
 
@@ -36,6 +37,7 @@ export function OverviewView({
   onOpenCreateCampaign,
 }: OverviewViewProps) {
   const { state, reviewSubmission } = useApp();
+  const brandTheme = resolveBrandTheme(state.account);
   const [metric, setMetric] = useState<"views" | "clicks" | "conversions">("views");
   const [formatFilter, setFormatFilter] = useState<"all" | CampaignType>("all");
 
@@ -148,7 +150,7 @@ export function OverviewView({
           <p className="text-xs text-[#737373]">Pending reviews</p>
           <p
             className={`mt-2 font-mono text-2xl sm:text-[28px] font-medium tracking-tight tabular-nums ${
-              totals.pendingSubs.length > 0 ? "text-[#FF0000]" : "text-[#0A0A0A]"
+              totals.pendingSubs.length > 0 ? "text-[var(--brand-primary)]" : "text-[#0A0A0A]"
             }`}
           >
             {totals.pendingSubs.length}
@@ -211,9 +213,9 @@ export function OverviewView({
           <ResponsiveContainer width="100%" height="100%">
             <AreaChart data={aggregateSeries} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
               <defs>
-                <linearGradient id="overviewRed" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#FF0000" stopOpacity={0.14} />
-                  <stop offset="100%" stopColor="#FF0000" stopOpacity={0} />
+                <linearGradient id="overviewBrandGradient" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={brandTheme.primary} stopOpacity={0.16} />
+                  <stop offset="100%" stopColor={brandTheme.primary} stopOpacity={0} />
                 </linearGradient>
               </defs>
               <CartesianGrid stroke="#F0F0F0" vertical={false} />
@@ -243,10 +245,10 @@ export function OverviewView({
               <Area
                 type="monotone"
                 dataKey={metric}
-                stroke="#FF0000"
+                stroke={brandTheme.primary}
                 strokeWidth={2}
-                fill="url(#overviewRed)"
-                activeDot={{ r: 4, fill: "#FF0000", stroke: "#FFFFFF", strokeWidth: 2 }}
+                fill="url(#overviewBrandGradient)"
+                activeDot={{ r: 4, fill: brandTheme.primary, stroke: "#FFFFFF", strokeWidth: 2 }}
               />
             </AreaChart>
           </ResponsiveContainer>
@@ -264,7 +266,7 @@ export function OverviewView({
             <button
               type="button"
               onClick={() => onNavigate("campaigns")}
-              className="inline-flex items-center gap-1 text-xs font-medium text-[#525252] hover:text-[#FF0000] transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#525252] hover:text-[var(--brand-primary)] transition-colors whitespace-nowrap"
             >
               View all
               <ArrowUpRight className="w-3.5 h-3.5" />
@@ -277,7 +279,7 @@ export function OverviewView({
               <button
                 type="button"
                 onClick={onOpenCreateCampaign}
-                className="mt-3 rounded-md bg-[#FF0000] px-4 py-2 text-xs font-medium text-white"
+                className="mt-3 rounded-md bg-[var(--brand-primary)] px-4 py-2 text-xs font-medium text-[var(--brand-primary-fg)] hover:bg-[var(--brand-primary-hover)] transition-colors"
               >
                 Create first campaign
               </button>
@@ -317,7 +319,7 @@ export function OverviewView({
                               <>
                                 {" "}
                                 <span aria-hidden="true">·</span>{" "}
-                                <span className="text-[#FF0000] font-medium">
+                                <span className="text-[var(--brand-primary)] font-medium">
                                   {pendingCount} to review
                                 </span>
                               </>

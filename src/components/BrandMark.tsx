@@ -1,5 +1,7 @@
 import React, { useState } from "react";
 
+import { getBrandInitials, getContrastTextColor, isSafeLogoUrl, normalizeHexColor } from "../lib/brandKit";
+
 /**
  * Geometric Agaseke peace-basket inspired mark rendered crisply in #FF0000.
  */
@@ -26,6 +28,62 @@ export function AgasekeIcon({ className = "w-6 h-6" }: { className?: string }) {
         fill="#FF0000"
       />
     </svg>
+  );
+}
+
+interface BrandLogoProps {
+  logoUrl?: string;
+  companyName: string;
+  primaryColor?: string;
+  size?: "sm" | "md" | "lg";
+}
+
+/**
+ * White-labeled brand logo with automatic contrast-aware monogram fallback.
+ */
+export function BrandLogo({
+  logoUrl,
+  companyName,
+  primaryColor,
+  size = "md",
+}: BrandLogoProps) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  React.useEffect(() => {
+    setImgFailed(false);
+  }, [logoUrl]);
+
+  const sizeClass =
+    size === "sm"
+      ? "w-6 h-6 text-[10px] rounded"
+      : size === "lg"
+      ? "w-11 h-11 text-sm rounded-md"
+      : "w-7 h-7 text-[11px] rounded-md";
+
+  const bg = normalizeHexColor(primaryColor);
+  const fg = getContrastTextColor(bg);
+  const initials = getBrandInitials(companyName);
+
+  if (logoUrl && isSafeLogoUrl(logoUrl) && !imgFailed) {
+    return (
+      <img
+        src={logoUrl}
+        alt={`${companyName} logo`}
+        referrerPolicy="no-referrer"
+        onError={() => setImgFailed(true)}
+        className={`${sizeClass} object-cover shrink-0 border border-[#E5E5E5] bg-white`}
+      />
+    );
+  }
+
+  return (
+    <div
+      className={`${sizeClass} shrink-0 font-display font-bold flex items-center justify-center tracking-tight select-none`}
+      style={{ backgroundColor: bg, color: fg }}
+      aria-hidden="true"
+    >
+      {initials}
+    </div>
   );
 }
 

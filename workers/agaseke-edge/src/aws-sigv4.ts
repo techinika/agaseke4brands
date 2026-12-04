@@ -44,6 +44,7 @@ export interface SesSendParams {
   secretAccessKey: string;
   region: string;
   fromEmail: string;
+  replyToEmail?: string;
   toEmail: string;
   subject: string;
   textBody: string;
@@ -57,6 +58,7 @@ export async function sendViaAmazonSes(params: SesSendParams): Promise<{ message
 
   const payload = JSON.stringify({
     FromEmailAddress: params.fromEmail,
+    ...(params.replyToEmail ? { ReplyToAddresses: [params.replyToEmail] } : {}),
     Destination: {
       ToAddresses: [params.toEmail],
     },

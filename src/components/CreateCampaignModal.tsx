@@ -30,7 +30,9 @@ export function CreateCampaignModal({
   const [budget, setBudget] = useState("4000");
   const [payoutModel, setPayoutModel] = useState<Campaign["payoutModel"]>("per_deliverable");
   const [payoutRate, setPayoutRate] = useState("350");
-  const [destinationUrl, setDestinationUrl] = useState("https://kinyapay.rw/promo");
+  const [destinationUrl, setDestinationUrl] = useState(
+    `https://${state.account.domain || "brands.agaseke.me"}/promo`
+  );
   const [brief, setBrief] = useState("");
   const [deliverablesText, setDeliverablesText] = useState(
     "1 published deliverable matching brand guidelines\nInclude assigned unique agsk.me link\nSubmit live post URL for verification"
@@ -257,7 +259,7 @@ export function CreateCampaignModal({
                   onClick={() => handleTypeChange(item.id)}
                   className={`rounded-md border p-3 text-left transition-colors ${
                     type === item.id
-                      ? "border-[#FF0000] bg-[#FFF2F2]"
+                      ? "border-[var(--brand-primary)] bg-[var(--brand-primary-soft)]"
                       : "border-[#E5E5E5] bg-white hover:border-[#A3A3A3]"
                   }`}
                 >
@@ -401,7 +403,7 @@ export function CreateCampaignModal({
                 type="button"
                 disabled={aiLoading}
                 onClick={handleDraftWithAi}
-                className="inline-flex items-center gap-1 text-xs font-medium text-[#FF0000] hover:text-[#D90000] disabled:opacity-50"
+                className="inline-flex items-center gap-1 text-xs font-medium text-[var(--brand-primary)] hover:text-[var(--brand-primary-hover)] disabled:opacity-50"
               >
                 {aiLoading ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -441,7 +443,7 @@ export function CreateCampaignModal({
               <span className="text-xs font-medium text-[#0A0A0A]">
                 Brand kit &amp; media assets (Cloudflare R2)
               </span>
-              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#FF0000] hover:text-[#D90000] cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--brand-primary)] hover:text-[var(--brand-primary-hover)] cursor-pointer">
                 {uploadingAssets ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
@@ -501,7 +503,7 @@ export function CreateCampaignModal({
                         type="checkbox"
                         checked={checked}
                         onChange={() => toggleCreator(cr.id)}
-                        className="accent-[#FF0000]"
+                        className="accent-[var(--brand-primary)]"
                       />
                       <span className="font-medium text-[#0A0A0A]">{cr.name}</span>
                       <span className="font-mono text-[#737373]">@{cr.handle}</span>
@@ -539,7 +541,7 @@ export function CreateCampaignModal({
             <button
               type="button"
               onClick={() => handleSave("active")}
-              className="rounded-md bg-[#FF0000] px-4 py-2 text-xs font-medium text-white hover:bg-[#D90000] transition-colors whitespace-nowrap"
+              className="rounded-md bg-[var(--brand-primary)] px-4 py-2 text-xs font-medium text-[var(--brand-primary-fg)] hover:bg-[var(--brand-primary-hover)] transition-colors whitespace-nowrap"
             >
               Publish campaign
             </button>

@@ -31,6 +31,30 @@ function sanitizeSegment(input: string): string {
   return input.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 100) || "file";
 }
 
+function sanitizeBrandUsername(input: unknown): string | undefined {
+  if (typeof input !== "string") return undefined;
+  const cleaned = input
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, "")
+    .replace(/^[._-]+|[._-]+$/g, "")
+    .slice(0, 50);
+  if (!/^[a-z0-9][a-z0-9._-]{1,48}[a-z0-9]$/.test(cleaned)) {
+    return undefined;
+  }
+  return cleaned;
+}
+
+function sanitizeDisplayName(input: unknown): string {
+  if (typeof input !== "string") return "Agaseke Partner";
+  const cleaned = input
+    .replace(/[\r\n"<>]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
+  return cleaned || "Agaseke Partner";
+}
+
 function isSafeHttpUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw);
@@ -220,7 +244,16 @@ async function startServer() {
   // Transactional email via Cloudflare Worker -> Amazon SES
   app.post("/api/email/send", async (req, res) => {
     try {
-      const { toEmail, subject, textBody, htmlBody, category } = req.body ?? {};
+      const {
+        toEmail,
+        subject,
+        textBody,
+        htmlBody,
+        category,
+        brandUsername,
+        companyName,
+        replyToEmail,
+      } = req.body ?? {};
       if (
         !toEmail ||
         typeof toEmail !== "string" ||
@@ -234,6 +267,18 @@ async function startServer() {
         return;
       }
 
+      const cleanUsername = sanitizeBrandUsername(brandUsername);
+      const safeCompany = cleanUsername ? sanitizeDisplayName(companyName) : "Agaseke for Brands";
+      const fromEmail = cleanUsername
+        ? `"${safeCompany}" <${cleanUsername}@brands.agaseke.me>`
+        : '"Agaseke for Brands" <no-reply@brands.agaseke.me>';
+      const cleanReplyTo =
+        typeof replyToEmail === "string" &&
+        !/[\r\n]/.test(replyToEmail) &&
+        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyToEmail.trim())
+          ? replyToEmail.trim().slice(0, 160)
+          : undefined;
+
       const workerBase = getValidatedWorkerBaseUrl();
       if (workerBase) {
         const workerRes = await fetch(`${workerBase}/email/send`, {
@@ -244,10 +289,13 @@ async function startServer() {
           },
           body: JSON.stringify({
             toEmail: toEmail.trim(),
-            subject: String(subject).slice(0, 200),
-            textBody: String(textBody).slice(0, 4000),
-            htmlBody: htmlBody ? String(htmlBody).slice(0, 8000) : undefined,
-            category: String(category || "notification"),
+            subject: String(subject).replace(/[\r\n]+/g, " ").slice(0, 200),
+            textBody: String(textBody).slice(0, 6000),
+            htmlBody: htmlBody ? String(htmlBody).slice(0, 24000) : undefined,
+            category: String(category || "notification").slice(0, 60),
+            brandUsername: cleanUsername,
+            companyName: cleanUsername ? safeCompany : undefined,
+            replyToEmail: cleanReplyTo,
           }),
         });
         const data = await workerRes.json();
@@ -255,7 +303,7 @@ async function startServer() {
           res.status(workerRes.status).json({ error: data?.error || "Amazon SES worker failed." });
           return;
         }
-        res.json(data);
+        res.json({ ...data, fromEmail: data?.fromEmail || fromEmail, replyTo: cleanReplyTo });
         return;
       }
 
@@ -264,6 +312,8 @@ async function startServer() {
         queuedLocalPreview: true,
         provider: "ses-worker-unconfigured",
         messageId: `local_preview_${Date.now()}`,
+        fromEmail,
+        replyTo: cleanReplyTo,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed to dispatch email.";
@@ -583,6 +633,57 @@ async function startServer() {
 
   if (!isProduction) {
     const disableHmr = process.env.DISABLE_HMR === "true";
+    if (disableHmr) {
+      app.get("/@vite/client", (_req, res) => {
+        res.type("application/javascript");
+        res.send(`
+const sheetsMap = new Map();
+export class ErrorOverlay extends HTMLElement {}
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement("style");
+    style.setAttribute("type", "text/css");
+    style.setAttribute("data-vite-dev-id", id);
+    style.textContent = content;
+    document.head.appendChild(style);
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext(moduleUrl) {
+  return {
+    id: moduleUrl,
+    data: {},
+    accept() {},
+    acceptExports() {},
+    acceptDeps() {},
+    prune() {},
+    dispose() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (!url || (url[0] !== "." && url[0] !== "/")) return url;
+  const pathname = url.replace(/[?#].*$/, "");
+  const parsed = new URL(url, "http://vite.dev");
+  return \`\${pathname}?\${queryToInject}\${parsed.search ? "&" + parsed.search.slice(1) : ""}\${parsed.hash || ""}\`;
+}
+`);
+      });
+    }
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: {
