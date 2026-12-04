@@ -6,6 +6,7 @@ export type ApplicationStatus = "pending" | "accepted" | "declined";
 export type CreatorRelationship = "active" | "invited" | "available";
 export type PlanId = "starter" | "growth" | "enterprise";
 export type BillingCycle = "monthly" | "annual";
+export type AuthMode = "demo" | "firebase_unverified" | "firebase_verified";
 export type ActivityCategory =
   | "campaigns"
   | "submissions"
@@ -35,6 +36,8 @@ export interface BrandAccount {
   taxId: string;
   billingAddress: string;
   authenticated: boolean;
+  authMode: AuthMode;
+  firebaseUid?: string;
 }
 
 export interface Creator {
@@ -47,6 +50,7 @@ export interface Creator {
   niche: string;
   location: string;
   verified: boolean;
+  authProvider?: "google.com";
   externalInvite?: boolean;
   primaryPlatform: "YouTube" | "TikTok" | "Instagram" | "X";
   followers: number;
@@ -60,6 +64,7 @@ export interface Creator {
   rateRange: string;
   invitedToCampaignId?: string;
   inviteCode?: string;
+  sesMessageId?: string;
 }
 
 export interface CampaignTimePoint {
@@ -82,9 +87,10 @@ export interface Campaign {
   spent: number;
   payoutModel: "per_deliverable" | "per_click" | "per_conversion";
   payoutRate: number; // USD
-  destinationUrl?: string; // for link campaigns (or optional CTA link)
+  destinationUrl?: string;
   brief: string;
   deliverables: string[];
+  assetUrls?: string[];
   startDate: string;
   endDate: string;
   coverImage?: string;
@@ -102,6 +108,8 @@ export interface Submission {
   title: string;
   postUrl: string;
   thumbnail?: string;
+  mediaUrl?: string;
+  r2Key?: string;
   caption: string;
   submittedAt: string;
   status: SubmissionStatus;

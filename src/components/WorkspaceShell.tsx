@@ -47,13 +47,21 @@ export function WorkspaceShell({
   initialTab = "overview",
   onExitToHome,
 }: WorkspaceShellProps) {
-  const { state, signOutBrand, resetDemoData } = useApp();
+  const {
+    state,
+    signOutBrand,
+    resetDemoData,
+    resendVerificationEmail,
+    refreshVerificationStatus,
+  } = useApp();
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(initialTab);
   const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(null);
   const [campaignSubTab, setCampaignSubTab] = useState<CampaignSubTab>("submissions");
   const [createOpen, setCreateOpen] = useState(false);
   const [draftPrefill, setDraftPrefill] = useState<CampaignDraftPrefill | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [resendingEmail, setResendingEmail] = useState(false);
+  const [checkingVerify, setCheckingVerify] = useState(false);
 
   const pendingReviewsCount = state.submissions.filter((s) => s.status === "pending").length;
   const selectedCampaign = selectedCampaignId
@@ -79,6 +87,13 @@ export function WorkspaceShell({
   };
 
   const currentTabLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label || "Overview";
+
+  const modeLabel =
+    state.account.authMode === "firebase_verified"
+      ? "Firestore live"
+      : state.account.authMode === "firebase_unverified"
+      ? "Verification required"
+      : "Demo workspace";
 
   const sidebarContent = (
     <div className="flex h-full flex-col justify-between bg-[#FAFAFA] border-r border-[#E5E5E5]">
@@ -143,6 +158,7 @@ export function WorkspaceShell({
             {state.account.companyName}
           </p>
           <p className="text-[11px] text-[#737373] truncate">{state.account.email}</p>
+          <p className="mt-1 font-mono text-[10px] text-[#737373]">{modeLabel}</p>
         </div>
         <div className="flex flex-col gap-1 text-xs text-[#525252]">
           <button
@@ -153,19 +169,20 @@ export function WorkspaceShell({
             <Globe className="w-3.5 h-3.5 text-[#737373]" />
             Homepage
           </button>
-          <button
-            type="button"
-            onClick={resetDemoData}
-            className="flex items-center gap-2 py-1 hover:text-[#0A0A0A] transition-colors text-left"
-          >
-            <RotateCcw className="w-3.5 h-3.5 text-[#737373]" />
-            Reset sample data
-          </button>
+          {state.account.authMode === "demo" && (
+            <button
+              type="button"
+              onClick={resetDemoData}
+              className="flex items-center gap-2 py-1 hover:text-[#0A0A0A] transition-colors text-left"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-[#737373]" />
+              Reset sample data
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
-              signOutBrand();
-              onExitToHome();
+              void signOutBrand().then(() => onExitToHome());
             }}
             className="flex items-center gap-2 py-1 hover:text-[#B91C1C] transition-colors text-left"
           >
@@ -248,6 +265,39 @@ export function WorkspaceShell({
             New campaign
           </button>
         </header>
+
+        {state.account.authMode === "firebase_unverified" && (
+          <div className="border-b border-[#E5E5E5] bg-[#FFF7ED] px-4 sm:px-8 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-[#7C2D12]">
+              Verify <span className="font-mono font-medium">{state.account.email}</span> via the
+              link sent to your work inbox to enable live Firestore persistence.
+            </p>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={resendingEmail}
+                onClick={() => {
+                  setResendingEmail(true);
+                  void resendVerificationEmail().finally(() => setResendingEmail(false));
+                }}
+                className="rounded-md border border-[#E5E5E5] bg-white px-3 py-1.5 text-xs font-medium text-[#0A0A0A] hover:border-[#0A0A0A] disabled:opacity-50 whitespace-nowrap"
+              >
+                {resendingEmail ? "Sending..." : "Resend link"}
+              </button>
+              <button
+                type="button"
+                disabled={checkingVerify}
+                onClick={() => {
+                  setCheckingVerify(true);
+                  void refreshVerificationStatus().finally(() => setCheckingVerify(false));
+                }}
+                className="rounded-md bg-[#0A0A0A] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#262626] disabled:opacity-50 whitespace-nowrap"
+              >
+                {checkingVerify ? "Checking..." : "I've verified"}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Viewport Canvas */}
         <main className="flex-1 mx-auto w-full max-w-[1220px] px-4 sm:px-8 py-6 sm:py-8">

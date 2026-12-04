@@ -1,12 +1,19 @@
 import React, { useMemo, useState } from "react";
-import { Check, Copy, Search, UserPlus, X } from "lucide-react";
+import { Check, Copy, Loader2, Search, UserPlus, X } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import { formatExact, formatNumber } from "../lib/format";
 import { CreatorAvatar } from "./BrandMark";
 import type { Creator, CreatorRelationship } from "../types";
 
 export function CreatorsView() {
-  const { state, inviteCreatorToCampaign, inviteExternalCreator, notify } = useApp();
+  const {
+    state,
+    firebaseCreatorsCount,
+    syncSampleCreatorsToFirestore,
+    inviteCreatorToCampaign,
+    inviteExternalCreator,
+    notify,
+  } = useApp();
   const [query, setQuery] = useState("");
   const [relFilter, setRelFilter] = useState<"all" | CreatorRelationship>("all");
   const [platformFilter, setPlatformFilter] = useState<"all" | Creator["primaryPlatform"]>("all");
@@ -22,7 +29,10 @@ export function CreatorsView() {
   const [extNiche, setExtNiche] = useState("");
   const [extCampaignId, setExtCampaignId] = useState("");
   const [extError, setExtError] = useState("");
+  const [sendingInvite, setSendingInvite] = useState(false);
+  const [syncingCreators, setSyncingCreators] = useState(false);
   const [createdInviteUrl, setCreatedInviteUrl] = useState("");
+  const [createdSesRef, setCreatedSesRef] = useState("");
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const openCampaigns = useMemo(
@@ -55,7 +65,7 @@ export function CreatorsView() {
     window.setTimeout(() => setCopiedCode(null), 1600);
   };
 
-  const handleExternalSubmit = (e: React.FormEvent) => {
+  const handleExternalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (extName.trim().length < 2) {
       setExtError("Enter the creator's name.");
@@ -65,16 +75,24 @@ export function CreatorsView() {
       setExtError("Enter a valid email address.");
       return;
     }
-    const created = inviteExternalCreator({
-      name: extName,
-      handle: extHandle || extName.toLowerCase().replace(/\s+/g, ""),
-      email: extEmail,
-      platform: extPlatform,
-      niche: extNiche || "Lifestyle",
-      campaignId: extCampaignId || undefined,
-    });
-    setCreatedInviteUrl(`https://agaseke.me/invite/${created.inviteCode}`);
+    setSendingInvite(true);
     setExtError("");
+    try {
+      const created = await inviteExternalCreator({
+        name: extName,
+        handle: extHandle || extName.toLowerCase().replace(/\s+/g, ""),
+        email: extEmail,
+        platform: extPlatform,
+        niche: extNiche || "Lifestyle",
+        campaignId: extCampaignId || undefined,
+      });
+      setCreatedInviteUrl(`https://agaseke.me/invite/${created.inviteCode}`);
+      setCreatedSesRef(created.sesMessageId || "");
+    } catch (err) {
+      setExtError(err instanceof Error ? err.message : "Failed to send invite.");
+    } finally {
+      setSendingInvite(false);
+    }
   };
 
   const resetExternalModal = () => {
@@ -86,6 +104,8 @@ export function CreatorsView() {
     setExtCampaignId("");
     setExtError("");
     setCreatedInviteUrl("");
+    setCreatedSesRef("");
+    setSendingInvite(false);
   };
 
   const activeCreator = selectedCreator
@@ -160,11 +180,33 @@ export function CreatorsView() {
       {/* Directory Table */}
       <div className="rounded-lg border border-[#E5E5E5] bg-white overflow-hidden">
         {filtered.length === 0 ? (
-          <div className="py-16 px-6 text-center">
-            <p className="text-sm font-medium text-[#0A0A0A]">No creators match your filter</p>
-            <p className="mt-1 text-xs text-[#737373]">
-              Invite an external creator you already work with to onboard them on agaseke.me.
+          <div className="py-16 px-6 text-center space-y-3">
+            <p className="text-sm font-medium text-[#0A0A0A]">
+              {state.account.authMode === "firebase_verified" && firebaseCreatorsCount === 0
+                ? "No verified creators in Firestore yet"
+                : "No creators match your filter"}
             </p>
+            <p className="text-xs text-[#737373]">
+              {state.account.authMode === "firebase_verified" && firebaseCreatorsCount === 0
+                ? "Verified agaseke.me creators appear here automatically, or invite an existing creator you already work with."
+                : "Invite an external creator you already work with to onboard them on agaseke.me."}
+            </p>
+            {state.account.authMode === "firebase_verified" &&
+              firebaseCreatorsCount === 0 &&
+              state.account.email.toLowerCase() === "agasekeforcreators@gmail.com" && (
+                <button
+                  type="button"
+                  disabled={syncingCreators}
+                  onClick={() => {
+                    setSyncingCreators(true);
+                    void syncSampleCreatorsToFirestore().finally(() => setSyncingCreators(false));
+                  }}
+                  className="inline-flex items-center gap-2 rounded-md bg-[#0A0A0A] px-4 py-2 text-xs font-medium text-white hover:bg-[#262626] disabled:opacity-50"
+                >
+                  {syncingCreators && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Sync verified creators to Firestore
+                </button>
+              )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -493,8 +535,17 @@ export function CreatorsView() {
             {createdInviteUrl ? (
               <div className="mt-6 space-y-4">
                 <p className="text-sm text-[#0A0A0A]">
-                  Invite email queued for <span className="font-medium">{extName}</span>. You can
-                  also share their direct onboarding link:
+                  {createdSesRef && !createdSesRef.startsWith("local-ses-") ? (
+                    <>
+                      Amazon SES email dispatched to <span className="font-medium">{extName}</span>{" "}
+                      (<span className="font-mono text-xs text-[#737373]">{createdSesRef}</span>).
+                    </>
+                  ) : (
+                    <>
+                      Invite created for <span className="font-medium">{extName}</span>. Share their
+                      direct onboarding link on agaseke.me:
+                    </>
+                  )}
                 </p>
                 <div className="flex items-center justify-between gap-2 rounded-md border border-[#E5E5E5] bg-[#FAFAFA] px-3 py-2.5">
                   <span className="font-mono text-xs text-[#0A0A0A] truncate">
@@ -647,9 +698,11 @@ export function CreatorsView() {
                   </button>
                   <button
                     type="submit"
-                    className="h-9 rounded-md bg-[#FF0000] px-4 text-xs font-medium text-white hover:bg-[#D90000] transition-colors"
+                    disabled={sendingInvite}
+                    className="h-9 rounded-md bg-[#FF0000] px-4 text-xs font-medium text-white hover:bg-[#D90000] disabled:opacity-60 transition-colors inline-flex items-center gap-1.5"
                   >
-                    Send invite
+                    {sendingInvite && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    {sendingInvite ? "Sending..." : "Send invite"}
                   </button>
                 </div>
               </form>

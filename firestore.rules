@@ -1,0 +1,618 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Read-only SDK connectivity probe
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Helpers
+    // ---------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'agasekeforcreators@gmail.com'
+      );
+    }
+
+    function isBrandOwner(brandId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/brands/$(brandId)) &&
+        get(/databases/$(database)/documents/brands/$(brandId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isValidStringArray(arr, maxItems, maxItemLen) {
+      return arr is list &&
+        arr.size() <= maxItems &&
+        (arr.size() == 0 || (arr[0] is string && arr[0].size() <= maxItemLen));
+    }
+
+    // ---------------------------------------------------------
+    // Entity Validation Blueprints
+    // ---------------------------------------------------------
+    function isValidCreator(data) {
+      return data.keys().hasAll([
+          'name', 'handle', 'initials', 'niche', 'location',
+          'verified', 'primaryPlatform', 'followers', 'avgViews', 'engagementRate'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'handle', 'avatar', 'initials', 'niche', 'location',
+          'verified', 'authProvider', 'primaryPlatform', 'followers', 'avgViews',
+          'engagementRate', 'completedCampaigns', 'totalClicksGenerated',
+          'audienceAgeSplit', 'audienceTopCities', 'rateRange'
+        ]) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.handle is string && data.handle.size() >= 2 && data.handle.size() <= 60 &&
+        data.handle.matches('^[a-zA-Z0-9_.-]+$') &&
+        (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 500)) &&
+        data.initials is string && data.initials.size() >= 1 && data.initials.size() <= 4 &&
+        data.niche is string && data.niche.size() >= 2 && data.niche.size() <= 80 &&
+        data.location is string && data.location.size() >= 2 && data.location.size() <= 80 &&
+        data.verified is bool &&
+        (!('authProvider' in data) || data.authProvider == 'google.com') &&
+        data.primaryPlatform in ['YouTube', 'TikTok', 'Instagram', 'X'] &&
+        data.followers is number && data.followers >= 0 &&
+        data.avgViews is number && data.avgViews >= 0 &&
+        data.engagementRate is number && data.engagementRate >= 0 && data.engagementRate <= 100 &&
+        (!('completedCampaigns' in data) || (data.completedCampaigns is number && data.completedCampaigns >= 0)) &&
+        (!('totalClicksGenerated' in data) || (data.totalClicksGenerated is number && data.totalClicksGenerated >= 0)) &&
+        (!('audienceAgeSplit' in data) || (data.audienceAgeSplit is string && data.audienceAgeSplit.size() <= 60)) &&
+        (!('audienceTopCities' in data) || isValidStringArray(data.audienceTopCities, 10, 60)) &&
+        (!('rateRange' in data) || (data.rateRange is string && data.rateRange.size() <= 40));
+    }
+
+    function isValidBrandWorkspace(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'companyName', 'industry', 'planId', 'billingCycle',
+          'walletBalance', 'escrowedBalance', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'companyName', 'domain', 'industry', 'location',
+          'planId', 'billingCycle', 'renewalDate', 'walletBalance',
+          'escrowedBalance', 'seatsUsed', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid &&
+        data.companyName is string && data.companyName.size() >= 2 && data.companyName.size() <= 120 &&
+        (!('domain' in data) || (data.domain is string && data.domain.size() <= 120)) &&
+        data.industry is string && data.industry.size() >= 2 && data.industry.size() <= 80 &&
+        (!('location' in data) || (data.location is string && data.location.size() <= 100)) &&
+        data.planId in ['starter', 'growth', 'enterprise'] &&
+        data.billingCycle in ['monthly', 'annual'] &&
+        (!('renewalDate' in data) || (data.renewalDate is string && data.renewalDate.size() <= 32)) &&
+        data.walletBalance is number && data.walletBalance >= 0 &&
+        data.escrowedBalance is number && data.escrowedBalance >= 0 &&
+        (!('seatsUsed' in data) || (data.seatsUsed is number && data.seatsUsed >= 1 && data.seatsUsed <= 100)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBrandPrivateProfile(data) {
+      return data.keys().hasAll(['ownerUid', 'contactName', 'email', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'contactName', 'email', 'taxId', 'billingAddress', 'updatedAt']) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid &&
+        data.contactName is string && data.contactName.size() >= 2 && data.contactName.size() <= 100 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        (!('taxId' in data) || (data.taxId is string && data.taxId.size() <= 64)) &&
+        (!('billingAddress' in data) || (data.billingAddress is string && data.billingAddress.size() <= 240)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCampaign(data, brandId) {
+      return data.keys().hasAll([
+          'brandId', 'ownerUid', 'slug', 'title', 'type', 'status', 'visibility',
+          'objective', 'budget', 'spent', 'payoutModel', 'payoutRate',
+          'brief', 'startDate', 'endDate', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'brandId', 'ownerUid', 'slug', 'title', 'type', 'status', 'visibility',
+          'objective', 'budget', 'spent', 'payoutModel', 'payoutRate',
+          'destinationUrl', 'brief', 'deliverables', 'assetUrls',
+          'enrolledCreatorIds', 'coverImage', 'startDate', 'endDate',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.brandId is string && data.brandId == brandId &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid &&
+        data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 40 &&
+        data.slug.matches('^[a-z0-9-]+$') &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 140 &&
+        data.type in ['video', 'photo', 'link'] &&
+        data.status in ['active', 'draft', 'paused', 'completed'] &&
+        data.visibility in ['public', 'invite_only'] &&
+        data.objective in ['Awareness', 'Traffic', 'Conversions', 'Product Launch'] &&
+        data.budget is number && data.budget > 0 &&
+        data.spent is number && data.spent >= 0 &&
+        data.payoutModel in ['per_deliverable', 'per_click', 'per_conversion'] &&
+        data.payoutRate is number && data.payoutRate > 0 &&
+        (!('destinationUrl' in data) || (data.destinationUrl is string && data.destinationUrl.size() <= 500)) &&
+        data.brief is string && data.brief.size() >= 10 && data.brief.size() <= 2000 &&
+        (!('deliverables' in data) || isValidStringArray(data.deliverables, 20, 200)) &&
+        (!('assetUrls' in data) || isValidStringArray(data.assetUrls, 20, 500)) &&
+        (!('enrolledCreatorIds' in data) || isValidStringArray(data.enrolledCreatorIds, 100, 128)) &&
+        (!('coverImage' in data) || (data.coverImage is string && data.coverImage.size() <= 500)) &&
+        data.startDate is string && data.startDate.size() <= 32 &&
+        data.endDate is string && data.endDate.size() <= 32 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicCampaign(data) {
+      return data.keys().hasAll([
+          'brandId', 'ownerUid', 'brandName', 'slug', 'title', 'type',
+          'status', 'payoutModel', 'payoutRate', 'brief', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'brandId', 'ownerUid', 'brandName', 'slug', 'title', 'type',
+          'status', 'objective', 'payoutModel', 'payoutRate', 'brief',
+          'endDate', 'updatedAt'
+        ]) &&
+        data.brandId is string && data.brandId.size() <= 128 &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid &&
+        data.brandName is string && data.brandName.size() >= 2 && data.brandName.size() <= 120 &&
+        data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 40 &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 140 &&
+        data.type in ['video', 'photo', 'link'] &&
+        data.status in ['active', 'paused', 'completed'] &&
+        (!('objective' in data) || (data.objective is string && data.objective.size() <= 60)) &&
+        data.payoutModel in ['per_deliverable', 'per_click', 'per_conversion'] &&
+        data.payoutRate is number && data.payoutRate > 0 &&
+        data.brief is string && data.brief.size() >= 10 && data.brief.size() <= 2000 &&
+        (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 32)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSubmission(data, brandId) {
+      return data.keys().hasAll([
+          'brandId', 'ownerUid', 'campaignId', 'creatorId', 'type', 'platform',
+          'title', 'postUrl', 'status', 'payoutAmount', 'submittedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'brandId', 'ownerUid', 'campaignId', 'creatorId', 'type', 'platform',
+          'title', 'postUrl', 'thumbnail', 'mediaUrl', 'r2Key', 'caption',
+          'status', 'reviewNote', 'reviewedAt', 'payoutAmount', 'metrics',
+          'submittedAt', 'updatedAt'
+        ]) &&
+        data.brandId is string && data.brandId == brandId &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid &&
+        data.campaignId is string && isValidId(data.campaignId) &&
+        data.creatorId is string && isValidId(data.creatorId) &&
+        data.type in ['video', 'photo', 'link'] &&
+        data.platform in ['YouTube', 'TikTok', 'Instagram', 'X', 'Web'] &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        data.postUrl is string && data.postUrl.size() <= 500 &&
+        (!('thumbnail' in data) || (data.thumbnail is string && data.thumbnail.size() <= 500)) &&
+        (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 500)) &&
+        (!('r2Key' in data) || (data.r2Key is string && data.r2Key.size() <= 260)) &&
+        (!('caption' in data) || (data.caption is string && data.caption.size() <= 1000)) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 500)) &&
+        (!('reviewedAt' in data) || data.reviewedAt is string || data.reviewedAt is timestamp) &&
+        data.payoutAmount is number && data.payoutAmount >= 0 &&
+        (!('metrics' in data) || data.metrics is map) &&
+        (data.submittedAt is string || data.submittedAt is timestamp) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTrackingLink(data, brandId) {
+      return data.keys().hasAll([
+          'brandId', 'ownerUid', 'campaignId', 'creatorId', 'code', 'shortUrl',
+          'destinationUrl', 'clicks', 'uniqueVisitors', 'conversions',
+          'revenue', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'brandId', 'ownerUid', 'campaignId', 'creatorId', 'code', 'shortUrl',
+          'destinationUrl', 'clicks', 'uniqueVisitors', 'conversions',
+          'revenue', 'active', 'createdAt', 'lastClickedAt', 'updatedAt'
+        ]) &&
+        data.brandId is string && data.brandId == brandId &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid &&
+        data.campaignId is string && isValidId(data.campaignId) &&
+        data.creatorId is string && isValidId(data.creatorId) &&
+        data.code is string && data.code.size() >= 4 && data.code.size() <= 32 &&
+        data.code.matches('^[a-zA-Z0-9_-]+$') &&
+        data.shortUrl is string && data.shortUrl.size() <= 300 &&
+        data.destinationUrl is string && data.destinationUrl.size() <= 500 &&
+        data.clicks is number && data.clicks >= 0 &&
+        data.uniqueVisitors is number && data.uniqueVisitors >= 0 &&
+        data.conversions is number && data.conversions >= 0 &&
+        data.revenue is number && data.revenue >= 0 &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        (!('lastClickedAt' in data) || data.lastClickedAt is string || data.lastClickedAt is timestamp) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidApplication(data, brandId) {
+      return data.keys().hasAll([
+          'brandId', 'ownerUid', 'campaignId', 'creatorId', 'pitch',
+          'proposedRate', 'status', 'appliedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'brandId', 'ownerUid', 'campaignId', 'creatorId', 'pitch',
+          'proposedRate', 'status', 'appliedAt', 'updatedAt'
+        ]) &&
+        data.brandId is string && data.brandId == brandId &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid &&
+        data.campaignId is string && isValidId(data.campaignId) &&
+        data.creatorId is string && isValidId(data.creatorId) &&
+        data.pitch is string && data.pitch.size() <= 1000 &&
+        data.proposedRate is number && data.proposedRate >= 0 &&
+        data.status in ['pending', 'accepted', 'declined'] &&
+        (data.appliedAt is string || data.appliedAt is timestamp) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInvite(data, brandId) {
+      return data.keys().hasAll([
+          'brandId', 'ownerUid', 'name', 'email', 'platform', 'inviteCode', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'brandId', 'ownerUid', 'name', 'handle', 'email', 'platform',
+          'niche', 'campaignId', 'inviteCode', 'sesMessageId', 'createdAt'
+        ]) &&
+        data.brandId is string && data.brandId == brandId &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        (!('handle' in data) || (data.handle is string && data.handle.size() <= 60)) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.platform in ['YouTube', 'TikTok', 'Instagram', 'X'] &&
+        (!('niche' in data) || (data.niche is string && data.niche.size() <= 80)) &&
+        (!('campaignId' in data) || (data.campaignId is string && data.campaignId.size() <= 128)) &&
+        data.inviteCode is string && data.inviteCode.size() >= 4 && data.inviteCode.size() <= 32 &&
+        (!('sesMessageId' in data) || (data.sesMessageId is string && data.sesMessageId.size() <= 160)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPaymentMethod(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'kind', 'label', 'brand', 'last4', 'isDefault', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'kind', 'label', 'brand', 'last4', 'expiry', 'isDefault', 'createdAt'
+        ]) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid &&
+        data.kind in ['card', 'momo'] &&
+        data.label is string && data.label.size() >= 2 && data.label.size() <= 80 &&
+        data.brand is string && data.brand.size() >= 2 && data.brand.size() <= 40 &&
+        data.last4 is string && data.last4.size() == 4 && data.last4.matches('^[0-9]{4}$') &&
+        (!('expiry' in data) || (data.expiry is string && data.expiry.size() <= 10)) &&
+        data.isDefault is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll(['ownerUid', 'date', 'description', 'amount', 'status', 'method']) &&
+        data.keys().hasOnly(['ownerUid', 'date', 'description', 'amount', 'status', 'method']) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid &&
+        data.date is timestamp &&
+        data.description is string && data.description.size() >= 3 && data.description.size() <= 180 &&
+        data.amount is number && data.amount > 0 &&
+        data.status in ['paid', 'pending'] &&
+        data.method is string && data.method.size() >= 2 && data.method.size() <= 80;
+    }
+
+    function isValidActivityEvent(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'actor', 'actorRole', 'category', 'action', 'target', 'detail', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'actor', 'actorRole', 'category', 'action', 'target', 'detail', 'ipAddress', 'createdAt'
+        ]) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid &&
+        data.actor is string && data.actor.size() >= 2 && data.actor.size() <= 100 &&
+        data.actorRole is string && data.actorRole.size() >= 2 && data.actorRole.size() <= 40 &&
+        data.category in ['campaigns', 'submissions', 'creators', 'links', 'ai', 'billing', 'account'] &&
+        data.action is string && data.action.size() >= 2 && data.action.size() <= 100 &&
+        data.target is string && data.target.size() >= 1 && data.target.size() <= 160 &&
+        data.detail is string && data.detail.size() <= 500 &&
+        (!('ipAddress' in data) || (data.ipAddress is string && data.ipAddress.size() <= 64)) &&
+        data.createdAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // Admins Collection (Locked down)
+    // ---------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isVerifiedUser() && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Existing Creators Collection (Google-Auth Creators on agaseke.me)
+    // ---------------------------------------------------------
+    match /creators/{creatorId} {
+      allow get: if isVerifiedUser() && isValidId(creatorId);
+      allow list: if isVerifiedUser() && resource.data.verified == true;
+      allow create: if isVerifiedUser() &&
+        isValidId(creatorId) &&
+        isValidCreator(incoming()) &&
+        (request.auth.uid == creatorId || isAdmin());
+      allow update: if isVerifiedUser() &&
+        isValidId(creatorId) &&
+        isValidCreator(incoming()) &&
+        (request.auth.uid == creatorId || isAdmin()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'avatar', 'niche', 'location', 'primaryPlatform',
+          'followers', 'avgViews', 'engagementRate', 'completedCampaigns',
+          'totalClicksGenerated', 'audienceAgeSplit', 'audienceTopCities', 'rateRange'
+        ]);
+      allow delete: if isAdmin() && isValidId(creatorId);
+    }
+
+    // ---------------------------------------------------------
+    // Public Campaigns Mirror (Discoverable on agaseke.me)
+    // ---------------------------------------------------------
+    match /publicCampaigns/{campaignId} {
+      allow get: if isVerifiedUser() && isValidId(campaignId);
+      allow list: if isVerifiedUser() && resource.data.status == 'active';
+      allow create: if isVerifiedUser() &&
+        isValidId(campaignId) &&
+        isValidPublicCampaign(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(campaignId) &&
+        isValidPublicCampaign(incoming()) &&
+        (existing().ownerUid == request.auth.uid || isAdmin()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().brandId == existing().brandId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'status', 'brief', 'endDate', 'payoutRate', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() &&
+        isValidId(campaignId) &&
+        (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // ---------------------------------------------------------
+    // Brand Workspaces & Private Subcollections
+    // ---------------------------------------------------------
+    match /brands/{brandId} {
+      allow get: if isVerifiedUser() && isValidId(brandId) &&
+        (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(brandId) &&
+        brandId == request.auth.uid &&
+        isValidBrandWorkspace(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(brandId) &&
+        isValidBrandWorkspace(incoming()) &&
+        (existing().ownerUid == request.auth.uid || isAdmin()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'companyName', 'domain', 'industry', 'location',
+            'planId', 'billingCycle', 'renewalDate',
+            'walletBalance', 'escrowedBalance', 'updatedAt'
+          ])
+        );
+      allow delete: if isAdmin() && isValidId(brandId);
+
+      // Isolated PII & Tax Profile
+      match /private/profile {
+        allow get: if isBrandOwner(brandId) || isAdmin();
+        allow list: if false;
+        allow create: if isValidId(brandId) &&
+          isBrandOwner(brandId) &&
+          isValidBrandPrivateProfile(incoming()) &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(brandId) &&
+          isBrandOwner(brandId) &&
+          isValidBrandPrivateProfile(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'contactName', 'email', 'taxId', 'billingAddress', 'updatedAt'
+          ]);
+        allow delete: if isAdmin();
+      }
+
+      // Brand Campaigns
+      match /campaigns/{campaignId} {
+        allow get: if isValidId(campaignId) && (isBrandOwner(brandId) || isAdmin());
+        allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+        allow create: if isValidId(brandId) && isValidId(campaignId) &&
+          isVerifiedUser() &&
+          isValidCampaign(incoming(), brandId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isBrandOwner(brandId);
+        allow update: if isValidId(brandId) && isValidId(campaignId) &&
+          isVerifiedUser() &&
+          isValidCampaign(incoming(), brandId) &&
+          (isBrandOwner(brandId) || isAdmin()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().brandId == existing().brandId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              existing().status != 'completed' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'spent', 'enrolledCreatorIds', 'assetUrls', 'brief', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isAdmin() && isValidId(campaignId);
+      }
+
+      // Submissions Review Queue
+      match /submissions/{submissionId} {
+        allow get: if isValidId(submissionId) && (isBrandOwner(brandId) || isAdmin());
+        allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+        allow create: if isValidId(brandId) && isValidId(submissionId) &&
+          isVerifiedUser() &&
+          isValidSubmission(incoming(), brandId) &&
+          incoming().updatedAt == request.time &&
+          isBrandOwner(brandId) &&
+          exists(/databases/$(database)/documents/brands/$(brandId)/campaigns/$(incoming().campaignId));
+        allow update: if isValidId(brandId) && isValidId(submissionId) &&
+          isVerifiedUser() &&
+          isValidSubmission(incoming(), brandId) &&
+          (isBrandOwner(brandId) || isAdmin()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().brandId == existing().brandId &&
+          incoming().campaignId == existing().campaignId &&
+          incoming().creatorId == existing().creatorId &&
+          incoming().submittedAt == existing().submittedAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewNote', 'reviewedAt', 'mediaUrl', 'r2Key', 'updatedAt'
+            ])
+          );
+        allow delete: if isAdmin();
+      }
+
+      // Unique Creator Tracking Links
+      match /trackingLinks/{linkId} {
+        allow get: if isValidId(linkId) && (isBrandOwner(brandId) || isAdmin());
+        allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+        allow create: if isValidId(brandId) && isValidId(linkId) &&
+          isVerifiedUser() &&
+          isValidTrackingLink(incoming(), brandId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isBrandOwner(brandId) &&
+          exists(/databases/$(database)/documents/brands/$(brandId)/campaigns/$(incoming().campaignId));
+        allow update: if isValidId(brandId) && isValidId(linkId) &&
+          isVerifiedUser() &&
+          isValidTrackingLink(incoming(), brandId) &&
+          (isBrandOwner(brandId) || isAdmin()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().brandId == existing().brandId &&
+          incoming().campaignId == existing().campaignId &&
+          incoming().creatorId == existing().creatorId &&
+          incoming().code == existing().code &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'active', 'clicks', 'uniqueVisitors', 'conversions', 'revenue', 'lastClickedAt', 'updatedAt'
+            ])
+          );
+        allow delete: if isAdmin();
+      }
+
+      // Creator Applications
+      match /applications/{applicationId} {
+        allow get: if isValidId(applicationId) && (isBrandOwner(brandId) || isAdmin());
+        allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+        allow create: if isValidId(brandId) && isValidId(applicationId) &&
+          isVerifiedUser() &&
+          isValidApplication(incoming(), brandId) &&
+          incoming().updatedAt == request.time &&
+          isBrandOwner(brandId);
+        allow update: if isValidId(brandId) && isValidId(applicationId) &&
+          isVerifiedUser() &&
+          isValidApplication(incoming(), brandId) &&
+          (isBrandOwner(brandId) || isAdmin()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().brandId == existing().brandId &&
+          incoming().campaignId == existing().campaignId &&
+          incoming().creatorId == existing().creatorId &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              existing().status == 'pending' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+        allow delete: if isAdmin();
+      }
+
+      // External Creator Invites (Contains PII email -> strict brand owner isolation)
+      match /invites/{inviteId} {
+        allow get: if isValidId(inviteId) && (isBrandOwner(brandId) || isAdmin());
+        allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+        allow create: if isValidId(brandId) && isValidId(inviteId) &&
+          isVerifiedUser() &&
+          isValidInvite(incoming(), brandId) &&
+          incoming().createdAt == request.time &&
+          isBrandOwner(brandId);
+        allow update, delete: if isAdmin();
+      }
+
+      // Payment Methods (Masked metadata only)
+      match /paymentMethods/{methodId} {
+        allow get: if isValidId(methodId) && (isBrandOwner(brandId) || isAdmin());
+        allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+        allow create: if isValidId(brandId) && isValidId(methodId) &&
+          isVerifiedUser() &&
+          isValidPaymentMethod(incoming()) &&
+          incoming().createdAt == request.time &&
+          isBrandOwner(brandId);
+        allow update: if isValidId(brandId) && isValidId(methodId) &&
+          isVerifiedUser() &&
+          isValidPaymentMethod(incoming()) &&
+          (isBrandOwner(brandId) || isAdmin()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['isDefault', 'label']);
+        allow delete: if isValidId(methodId) && (isBrandOwner(brandId) || isAdmin());
+      }
+
+      // Invoices (Append-only)
+      match /invoices/{invoiceId} {
+        allow get: if isValidId(invoiceId) && (isBrandOwner(brandId) || isAdmin());
+        allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+        allow create: if isValidId(brandId) && isValidId(invoiceId) &&
+          isVerifiedUser() &&
+          isValidInvoice(incoming()) &&
+          incoming().date == request.time &&
+          isBrandOwner(brandId);
+        allow update, delete: if false;
+      }
+
+      // Activity Log (Append-only audit trail)
+      match /activityLog/{eventId} {
+        allow get: if isValidId(eventId) && (isBrandOwner(brandId) || isAdmin());
+        allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+        allow create: if isValidId(brandId) && isValidId(eventId) &&
+          isVerifiedUser() &&
+          isValidActivityEvent(incoming()) &&
+          incoming().createdAt == request.time &&
+          isBrandOwner(brandId);
+        allow update, delete: if false;
+      }
+    }
+  }
+}

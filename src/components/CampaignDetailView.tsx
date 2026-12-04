@@ -896,6 +896,28 @@ export function CampaignDetailView({
                 ))}
               </ol>
             </div>
+            {campaign.assetUrls && campaign.assetUrls.length > 0 && (
+              <div>
+                <h3 className="text-xs font-medium text-[#737373]">
+                  Campaign assets (Cloudflare R2)
+                </h3>
+                <ul className="mt-2.5 space-y-1.5">
+                  {campaign.assetUrls.map((url, idx) => (
+                    <li key={`${url}_${idx}`}>
+                      <a
+                        href={url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 font-mono text-xs text-[#0A0A0A] hover:text-[#FF0000] break-all"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                        {url}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
 
           <dl className="lg:col-span-5 space-y-3 text-sm border-t lg:border-t-0 lg:border-l border-[#F0F0F0] pt-5 lg:pt-0 lg:pl-8">

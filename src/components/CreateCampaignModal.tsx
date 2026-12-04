@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { Loader2, Sparkles, X } from "lucide-react";
+import { Loader2, Sparkles, Trash2, Upload, X } from "lucide-react";
 import { useApp } from "../context/AppContext";
+import { uploadFileToR2 } from "../lib/edgeClient";
 import type {
   Campaign,
   CampaignDraftPrefill,
@@ -37,6 +38,9 @@ export function CreateCampaignModal({
   const [startDate, setStartDate] = useState("2026-12-05");
   const [endDate, setEndDate] = useState("2027-01-15");
   const [selectedCreators, setSelectedCreators] = useState<string[]>([]);
+  const [assetUrls, setAssetUrls] = useState<string[]>([]);
+  const [uploadingAssets, setUploadingAssets] = useState(false);
+  const [assetError, setAssetError] = useState("");
   const [error, setError] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState("");
@@ -51,6 +55,8 @@ export function CreateCampaignModal({
       setPayoutModel(prefill?.type === "link" ? "per_click" : "per_deliverable");
       setPayoutRate(prefill?.type === "link" ? "0.45" : "350");
       setSelectedCreators([]);
+      setAssetUrls([]);
+      setAssetError("");
       setError("");
       setAiError("");
     }
@@ -110,6 +116,32 @@ export function CreateCampaignModal({
     }
   };
 
+  const handleUploadAssets = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
+    setUploadingAssets(true);
+    setAssetError("");
+    try {
+      const uploaded: string[] = [];
+      for (const file of files) {
+        const res = await uploadFileToR2(file, state.account.id, "campaign-assets");
+        uploaded.push(res.mediaUrl);
+      }
+      setAssetUrls((prev) => [...prev, ...uploaded]);
+      logCustomActivity(
+        "campaigns",
+        "Campaign assets uploaded",
+        title.trim() || "New campaign",
+        `Uploaded ${uploaded.length} asset(s) to Cloudflare R2.`
+      );
+    } catch (err) {
+      setAssetError(err instanceof Error ? err.message : "Upload failed.");
+    } finally {
+      setUploadingAssets(false);
+      e.target.value = "";
+    }
+  };
+
   const handleSave = (status: "active" | "draft") => {
     if (title.trim().length < 3) {
       setError("Enter a campaign title (at least 3 characters).");
@@ -148,6 +180,7 @@ export function CreateCampaignModal({
         .split("\n")
         .map((line) => line.replace(/^[-•\d.)\s]+/, "").trim())
         .filter(Boolean),
+      assetUrls,
       startDate,
       endDate,
       status,
@@ -400,6 +433,54 @@ export function CreateCampaignModal({
               onChange={(e) => setDeliverablesText(e.target.value)}
               className="w-full rounded-md border border-[#E5E5E5] p-3 text-xs leading-relaxed text-[#0A0A0A] focus:border-[#0A0A0A] focus:outline-none resize-none"
             />
+          </div>
+
+          {/* Cloudflare R2 Campaign Assets */}
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-xs font-medium text-[#0A0A0A]">
+                Brand kit &amp; media assets (Cloudflare R2)
+              </span>
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#FF0000] hover:text-[#D90000] cursor-pointer">
+                {uploadingAssets ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5" />
+                )}
+                <span>{uploadingAssets ? "Uploading..." : "Upload files"}</span>
+                <input
+                  type="file"
+                  multiple
+                  accept="image/*,video/*,application/pdf"
+                  disabled={uploadingAssets}
+                  onChange={handleUploadAssets}
+                  className="sr-only"
+                />
+              </label>
+            </div>
+            {assetError && <p className="text-xs text-[#B91C1C] mb-1.5">{assetError}</p>}
+            {assetUrls.length > 0 && (
+              <ul className="rounded-md border border-[#E5E5E5] divide-y divide-[#F0F0F0]">
+                {assetUrls.map((url, idx) => (
+                  <li
+                    key={`${url}_${idx}`}
+                    className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                  >
+                    <span className="font-mono text-[#525252] truncate">{url}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAssetUrls((prev) => prev.filter((_, index) => index !== idx))
+                      }
+                      aria-label="Remove uploaded asset"
+                      className="text-[#737373] hover:text-[#B91C1C] p-0.5 shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
 
           {/* Optional pre-assign verified creators (auto generates unique tracking links) */}

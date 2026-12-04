@@ -95,6 +95,7 @@ export const INITIAL_STATE: AppState = {
     taxId: "RW-TIN-108492310",
     billingAddress: "KG 7 Ave, Kigali Heights, 4th Floor, Kigali",
     authenticated: false,
+    authMode: "demo",
   },
   creators: [
     {

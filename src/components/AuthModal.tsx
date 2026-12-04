@@ -1,7 +1,8 @@
 import React, { useState } from "react";
-import { X } from "lucide-react";
+import { Loader2, X } from "lucide-react";
 import { AgasekeIcon } from "./BrandMark";
 import { useApp } from "../context/AppContext";
+import { isWorkEmail } from "../lib/edgeClient";
 import type { PlanId } from "../types";
 
 interface AuthModalProps {
@@ -10,6 +11,32 @@ interface AuthModalProps {
   selectedPlan?: PlanId;
   onClose: () => void;
   onSuccess: () => void;
+  onEnterDemo: () => void;
+}
+
+function mapFirebaseAuthError(err: unknown): string {
+  const code =
+    typeof err === "object" && err !== null && "code" in err
+      ? String((err as { code?: string }).code)
+      : "";
+  switch (code) {
+    case "auth/operation-not-allowed":
+      return "Email/Password sign-in is not enabled in Firebase Authentication yet. Enable Email/Password in Firebase Console or inspect the demo workspace below.";
+    case "auth/email-already-in-use":
+      return "An account with this work email already exists. Switch to Sign in.";
+    case "auth/invalid-credential":
+    case "auth/wrong-password":
+    case "auth/user-not-found":
+      return "Invalid work email or password.";
+    case "auth/weak-password":
+      return "Password must be at least 6 characters.";
+    case "auth/too-many-requests":
+      return "Too many attempts. Wait a moment before retrying.";
+    case "auth/network-request-failed":
+      return "Network error connecting to Firebase Auth.";
+    default:
+      return err instanceof Error ? err.message : "Authentication failed. Please try again.";
+  }
 }
 
 export function AuthModal({
@@ -18,8 +45,9 @@ export function AuthModal({
   selectedPlan,
   onClose,
   onSuccess,
+  onEnterDemo,
 }: AuthModalProps) {
-  const { signInBrand, switchPlan } = useApp();
+  const { signUpWithWorkEmail, signInWithWorkEmail } = useApp();
   const [mode, setMode] = useState<"signup" | "signin">(initialMode);
   const [companyName, setCompanyName] = useState("");
   const [contactName, setContactName] = useState("");
@@ -27,21 +55,29 @@ export function AuthModal({
   const [industry, setIndustry] = useState("Consumer & Retail");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   React.useEffect(() => {
     if (open) {
       setMode(initialMode);
       setError("");
+      setSubmitting(false);
     }
   }, [open, initialMode]);
 
   if (!open) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
       setError("Enter a valid work email address.");
+      return;
+    }
+    if (mode === "signup" && !isWorkEmail(trimmedEmail)) {
+      setError(
+        "Use a company or organization email (personal webmail like Gmail, Yahoo, or Outlook is not permitted for brands)."
+      );
       return;
     }
     if (mode === "signup" && companyName.trim().length < 2) {
@@ -53,20 +89,31 @@ export function AuthModal({
       return;
     }
 
-    signInBrand({
-      email: trimmedEmail,
-      companyName: mode === "signup" ? companyName.trim() : undefined,
-      contactName: mode === "signup" ? contactName.trim() || "Brand Admin" : undefined,
-      industry: mode === "signup" ? industry : undefined,
-      isSignup: mode === "signup",
-    });
-
-    if (mode === "signup" && selectedPlan) {
-      switchPlan(selectedPlan, "monthly");
+    setSubmitting(true);
+    setError("");
+    try {
+      if (mode === "signup") {
+        await signUpWithWorkEmail({
+          companyName: companyName.trim(),
+          contactName: contactName.trim() || "Brand Admin",
+          email: trimmedEmail,
+          password,
+          industry,
+          planId: selectedPlan,
+        });
+      } else {
+        await signInWithWorkEmail({
+          email: trimmedEmail,
+          password,
+        });
+      }
+      onSuccess();
+      onClose();
+    } catch (err) {
+      setError(mapFirebaseAuthError(err));
+    } finally {
+      setSubmitting(false);
     }
-
-    onSuccess();
-    onClose();
   };
 
   return (
@@ -76,7 +123,7 @@ export function AuthModal({
       aria-modal="true"
       aria-labelledby="auth-modal-title"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
       <div className="w-full max-w-md rounded-lg border border-[#E5E5E5] bg-white p-6 sm:p-8 shadow-xl">
@@ -89,9 +136,10 @@ export function AuthModal({
           </div>
           <button
             type="button"
+            disabled={submitting}
             onClick={onClose}
             aria-label="Close modal"
-            className="p-1.5 text-[#737373] hover:text-[#0A0A0A] rounded-md transition-colors"
+            className="p-1.5 text-[#737373] hover:text-[#0A0A0A] rounded-md transition-colors disabled:opacity-40"
           >
             <X className="w-4 h-4" />
           </button>
@@ -105,15 +153,14 @@ export function AuthModal({
             {mode === "signup" ? "Create brand account" : "Sign in to workspace"}
           </h2>
           <p className="mt-1.5 text-sm text-[#525252]">
-            {mode === "signup"
-              ? "For companies and organizations only. Creators stay on agaseke.me."
-              : "Access your campaigns, tracking links, and creator reviews."}
+            Work email and password only. Creators authenticate with Google on agaseke.me.
           </p>
         </div>
 
         <div className="mt-5 grid grid-cols-2 gap-1 rounded-md bg-[#F5F5F5] p-1">
           <button
             type="button"
+            disabled={submitting}
             onClick={() => {
               setMode("signup");
               setError("");
@@ -128,6 +175,7 @@ export function AuthModal({
           </button>
           <button
             type="button"
+            disabled={submitting}
             onClick={() => {
               setMode("signin");
               setError("");
@@ -212,6 +260,7 @@ export function AuthModal({
               id="auth-email"
               type="email"
               required
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="name@company.com"
@@ -230,6 +279,7 @@ export function AuthModal({
               id="auth-password"
               type="password"
               required
+              autoComplete={mode === "signup" ? "new-password" : "current-password"}
               minLength={6}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -246,9 +296,15 @@ export function AuthModal({
 
           <button
             type="submit"
-            className="w-full h-11 rounded-md bg-[#FF0000] text-sm font-medium text-white hover:bg-[#D90000] transition-colors mt-1"
+            disabled={submitting}
+            className="w-full h-11 rounded-md bg-[#FF0000] text-sm font-medium text-white hover:bg-[#D90000] disabled:opacity-60 transition-colors mt-1 inline-flex items-center justify-center gap-2"
           >
-            {mode === "signup"
+            {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+            {submitting
+              ? mode === "signup"
+                ? "Creating workspace..."
+                : "Signing in..."
+              : mode === "signup"
               ? selectedPlan
                 ? `Start with ${selectedPlan.charAt(0).toUpperCase() + selectedPlan.slice(1)}`
                 : "Create brand account"
@@ -260,11 +316,12 @@ export function AuthModal({
           <span>Want to inspect first?</span>
           <button
             type="button"
+            disabled={submitting}
             onClick={() => {
-              onSuccess();
+              onEnterDemo();
               onClose();
             }}
-            className="font-medium text-[#0A0A0A] hover:text-[#FF0000] transition-colors"
+            className="font-medium text-[#0A0A0A] hover:text-[#FF0000] transition-colors disabled:opacity-50"
           >
             Enter demo workspace →
           </button>

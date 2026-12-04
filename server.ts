@@ -8,8 +8,46 @@ import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
+function resolvePort(): number {
+  const portFlagIdx = process.argv.indexOf("--port");
+  if (portFlagIdx !== -1 && process.argv[portFlagIdx + 1]) {
+    const cliPort = Number(process.argv[portFlagIdx + 1]);
+    if (Number.isFinite(cliPort) && cliPort > 0) return cliPort;
+  }
+  return Number(process.env.PORT) || 3000;
+}
+
+const PORT = resolvePort();
 const isProduction = process.env.NODE_ENV === "production";
+const LOCAL_R2_DIR = path.resolve(__dirname, ".r2-local");
+
+const ALLOWED_MIME_PREFIXES = ["image/", "video/", "application/pdf"];
+const localLinkRegistry = new Map<
+  string,
+  { destinationUrl: string; campaignId: string; creatorId: string; active: boolean }
+>();
+
+function sanitizeSegment(input: string): string {
+  return input.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 100) || "file";
+}
+
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function getValidatedWorkerBaseUrl(): string | null {
+  const raw = process.env.CLOUDFLARE_WORKER_URL?.trim();
+  if (!raw) return null;
+  if (!isSafeHttpUrl(raw)) {
+    throw Object.assign(new Error("Invalid CLOUDFLARE_WORKER_URL configuration."), { status: 500 });
+  }
+  return raw.replace(/\/$/, "");
+}
 
 function createGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -82,11 +120,220 @@ async function withRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T> {
 
 async function startServer() {
   const app = express();
+
+  // Binary upload route for Cloudflare R2 via Worker (or local confined preview store)
+  app.put(
+    "/api/r2/upload",
+    express.raw({ type: ["image/*", "video/*", "application/pdf"], limit: "25mb" }),
+    async (req, res) => {
+      try {
+        const contentType = String(req.headers["content-type"] || "");
+        if (!ALLOWED_MIME_PREFIXES.some((prefix) => contentType.startsWith(prefix))) {
+          res.status(415).json({ error: "Only image, video, and PDF uploads are supported." });
+          return;
+        }
+        const body = req.body as Buffer;
+        if (!Buffer.isBuffer(body) || body.length === 0) {
+          res.status(400).json({ error: "Empty upload payload." });
+          return;
+        }
+
+        const brandId = sanitizeSegment(String(req.headers["x-brand-id"] || "workspace"));
+        const folder = sanitizeSegment(String(req.headers["x-folder"] || "campaign-assets"));
+        const fileName = sanitizeSegment(String(req.headers["x-file-name"] || `asset-${Date.now()}`));
+
+        const workerBase = getValidatedWorkerBaseUrl();
+        if (workerBase) {
+          const workerRes = await fetch(`${workerBase}/r2/upload`, {
+            method: "PUT",
+            headers: {
+              "Content-Type": contentType,
+              "x-brand-id": brandId,
+              "x-folder": folder,
+              "x-file-name": fileName,
+              "x-agaseke-worker-secret": process.env.CLOUDFLARE_WORKER_SHARED_SECRET || "",
+            },
+            body: new Uint8Array(body),
+          });
+          const data = await workerRes.json();
+          if (!workerRes.ok) {
+            res.status(workerRes.status).json({ error: data?.error || "Cloudflare R2 upload failed." });
+            return;
+          }
+          res.json(data);
+          return;
+        }
+
+        // Local sandbox fallback when CLOUDFLARE_WORKER_URL is not configured yet
+        const stampedName = `${Date.now()}-${fileName}`;
+        const targetDir = path.resolve(LOCAL_R2_DIR, brandId, folder);
+        if (!targetDir.startsWith(LOCAL_R2_DIR + path.sep)) {
+          res.status(400).json({ error: "Invalid storage path." });
+          return;
+        }
+        fs.mkdirSync(targetDir, { recursive: true });
+        const targetFile = path.resolve(targetDir, stampedName);
+        if (!targetFile.startsWith(targetDir + path.sep)) {
+          res.status(400).json({ error: "Invalid file path." });
+          return;
+        }
+        fs.writeFileSync(targetFile, body);
+        const key = `${brandId}/${folder}/${stampedName}`;
+        res.json({
+          key,
+          mediaUrl: `/api/r2/media/${encodeURIComponent(brandId)}/${encodeURIComponent(folder)}/${encodeURIComponent(stampedName)}`,
+          contentType,
+          storage: "local-r2-preview",
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Upload failed.";
+        res.status(500).json({ error: message });
+      }
+    }
+  );
+
+  // Serve local preview R2 objects safely
+  app.get("/api/r2/media/:brandId/:folder/:file", (req, res) => {
+    const brandId = sanitizeSegment(req.params.brandId);
+    const folder = sanitizeSegment(req.params.folder);
+    const file = sanitizeSegment(req.params.file);
+    const targetFile = path.resolve(LOCAL_R2_DIR, brandId, folder, file);
+    if (!targetFile.startsWith(LOCAL_R2_DIR + path.sep) || !fs.existsSync(targetFile)) {
+      res.status(404).send("Media not found");
+      return;
+    }
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.sendFile(targetFile);
+  });
+
   app.use(express.json({ limit: "1mb" }));
 
   // Health check
   app.get("/api/health", (_req, res) => {
-    res.json({ ok: true, service: "agaseke-brands" });
+    res.json({
+      ok: true,
+      service: "agaseke-brands",
+      cloudflareWorkerConfigured: Boolean(process.env.CLOUDFLARE_WORKER_URL?.trim()),
+    });
+  });
+
+  // Transactional email via Cloudflare Worker -> Amazon SES
+  app.post("/api/email/send", async (req, res) => {
+    try {
+      const { toEmail, subject, textBody, htmlBody, category } = req.body ?? {};
+      if (
+        !toEmail ||
+        typeof toEmail !== "string" ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail.trim())
+      ) {
+        res.status(400).json({ error: "Valid recipient email is required." });
+        return;
+      }
+      if (!subject || !textBody) {
+        res.status(400).json({ error: "Email subject and body are required." });
+        return;
+      }
+
+      const workerBase = getValidatedWorkerBaseUrl();
+      if (workerBase) {
+        const workerRes = await fetch(`${workerBase}/email/send`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-agaseke-worker-secret": process.env.CLOUDFLARE_WORKER_SHARED_SECRET || "",
+          },
+          body: JSON.stringify({
+            toEmail: toEmail.trim(),
+            subject: String(subject).slice(0, 200),
+            textBody: String(textBody).slice(0, 4000),
+            htmlBody: htmlBody ? String(htmlBody).slice(0, 8000) : undefined,
+            category: String(category || "notification"),
+          }),
+        });
+        const data = await workerRes.json();
+        if (!workerRes.ok) {
+          res.status(workerRes.status).json({ error: data?.error || "Amazon SES worker failed." });
+          return;
+        }
+        res.json(data);
+        return;
+      }
+
+      res.json({
+        sent: false,
+        queuedLocalPreview: true,
+        provider: "ses-worker-unconfigured",
+        messageId: `local_preview_${Date.now()}`,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to dispatch email.";
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // Sync unique tracking link into Cloudflare KV (and local redirect map)
+  app.post("/api/links/sync", async (req, res) => {
+    try {
+      const { code, slug, destinationUrl, campaignId, creatorId, brandId, active } = req.body ?? {};
+      if (!code || !destinationUrl || !isSafeHttpUrl(String(destinationUrl))) {
+        res.status(400).json({ error: "Valid tracking link code and http(s) destinationUrl required." });
+        return;
+      }
+      const cleanCode = sanitizeSegment(String(code));
+      localLinkRegistry.set(cleanCode, {
+        destinationUrl: String(destinationUrl),
+        campaignId: String(campaignId || ""),
+        creatorId: String(creatorId || ""),
+        active: active !== false,
+      });
+
+      const workerBase = getValidatedWorkerBaseUrl();
+      if (workerBase) {
+        const workerRes = await fetch(`${workerBase}/links/sync`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-agaseke-worker-secret": process.env.CLOUDFLARE_WORKER_SHARED_SECRET || "",
+          },
+          body: JSON.stringify({
+            code: cleanCode,
+            slug,
+            destinationUrl,
+            campaignId,
+            creatorId,
+            brandId,
+            active: active !== false,
+          }),
+        });
+        const data = await workerRes.json();
+        if (!workerRes.ok) {
+          res.status(workerRes.status).json({ error: data?.error || "Worker KV sync failed." });
+          return;
+        }
+        res.json({ synced: true, edge: "cloudflare-kv", code: cleanCode });
+        return;
+      }
+
+      res.json({ synced: true, edge: "local-preview", code: cleanCode });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Link sync error.";
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // Local shortlink redirect handler (/r/:slug/:code)
+  app.get("/r/:slug/:code", (req, res) => {
+    const cleanCode = sanitizeSegment(req.params.code);
+    const entry = localLinkRegistry.get(cleanCode);
+    if (!entry) {
+      res.status(404).send("Tracking link not found.");
+      return;
+    }
+    if (!entry.active) {
+      res.status(410).send("Tracking link paused.");
+      return;
+    }
+    res.redirect(302, entry.destinationUrl);
   });
 
   // 1. AI Campaign Strategy Planner
@@ -333,12 +580,26 @@ async function startServer() {
   });
 
   if (!isProduction) {
-    const { createServer: createViteServer } = await import("vite");
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: "spa",
+    const disableHmr = process.env.DISABLE_HMR === "true";
+    const vitePromise = import("vite").then(({ createServer: createViteServer }) =>
+      createViteServer({
+        server: {
+          middlewareMode: true,
+          allowedHosts: true,
+          ...(disableHmr ? { hmr: false, ws: false } : {}),
+        },
+        appType: "spa",
+      })
+    );
+
+    app.use(async (req, res, next) => {
+      try {
+        const vite = await vitePromise;
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
     });
-    app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, "dist");
     app.use(express.static(distPath));

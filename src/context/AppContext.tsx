@@ -1,20 +1,48 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from "react";
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  signOut as firebaseSignOut,
+  updateProfile,
+  type User,
+} from "firebase/auth";
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from "firebase/firestore";
 import type {
   ActivityCategory,
   ActivityEvent,
   AppState,
   BillingCycle,
   Campaign,
+  CampaignApplication,
   CampaignStatus,
   CampaignType,
   CampaignVisibility,
   Creator,
+  Invoice,
   PaymentMethod,
   PlanId,
+  Submission,
   TrackingLink,
 } from "../types";
 import { INITIAL_STATE, PLANS } from "../lib/seed";
 import { generateLinkCode, slugify } from "../lib/format";
+import { auth, db, handleFirestoreError, OperationType } from "../lib/firebase";
+import { sendEmailViaWorker, syncTrackingLinkToEdge } from "../lib/edgeClient";
 
 const STORAGE_KEY = "agaseke_brands_workspace_v1";
 
@@ -24,21 +52,35 @@ interface ToastMessage {
   tone?: "default" | "success" | "error";
 }
 
+interface PendingSignupMeta {
+  companyName: string;
+  contactName: string;
+  industry: string;
+  planId?: PlanId;
+}
+
 interface AppContextValue {
   state: AppState;
+  authReady: boolean;
+  firebaseCreatorsCount: number;
   toasts: ToastMessage[];
   notify: (text: string, tone?: ToastMessage["tone"]) => void;
   dismissToast: (id: string) => void;
-  signInBrand: (params: {
-    companyName?: string;
-    contactName?: string;
+  signUpWithWorkEmail: (params: {
+    companyName: string;
+    contactName: string;
     email: string;
-    industry?: string;
-    isSignup?: boolean;
-  }) => void;
+    password: string;
+    industry: string;
+    planId?: PlanId;
+  }) => Promise<void>;
+  signInWithWorkEmail: (params: { email: string; password: string }) => Promise<void>;
+  resendVerificationEmail: () => Promise<void>;
+  refreshVerificationStatus: () => Promise<boolean>;
   enterDemoWorkspace: () => void;
-  signOutBrand: () => void;
+  signOutBrand: () => Promise<void>;
   resetDemoData: () => void;
+  syncSampleCreatorsToFirestore: () => Promise<void>;
   createCampaign: (input: {
     title: string;
     type: CampaignType;
@@ -50,6 +92,7 @@ interface AppContextValue {
     destinationUrl?: string;
     brief: string;
     deliverables: string[];
+    assetUrls?: string[];
     startDate: string;
     endDate: string;
     status: "active" | "draft";
@@ -69,7 +112,7 @@ interface AppContextValue {
     platform: Creator["primaryPlatform"];
     niche: string;
     campaignId?: string;
-  }) => Creator;
+  }) => Promise<Creator>;
   switchPlan: (planId: PlanId, cycle: BillingCycle) => void;
   topUpWallet: (amount: number, paymentMethodId: string) => void;
   addPaymentMethod: (input: {
@@ -92,7 +135,15 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-function loadState(): AppState {
+function tsToIso(val: unknown): string {
+  if (val instanceof Timestamp) {
+    return val.toDate().toISOString();
+  }
+  if (typeof val === "string" && val.length > 0) return val;
+  return new Date().toISOString();
+}
+
+function loadDemoState(): AppState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return INITIAL_STATE;
@@ -100,149 +151,755 @@ function loadState(): AppState {
     if (!parsed || !Array.isArray(parsed.campaigns) || !parsed.billing) {
       return INITIAL_STATE;
     }
-    return parsed;
+    return {
+      ...parsed,
+      account: {
+        ...parsed.account,
+        authMode: "demo",
+      },
+    };
   } catch {
     return INITIAL_STATE;
   }
 }
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<AppState>(() => loadState());
+  const [state, setState] = useState<AppState>(() => loadDemoState());
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [firebaseCreatorsCount, setFirebaseCreatorsCount] = useState(0);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // ignore storage quota errors
-    }
-  }, [state]);
+  const pendingSignupRef = useRef<PendingSignupMeta | null>(null);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const notify = useCallback(
-    (text: string, tone: ToastMessage["tone"] = "default") => {
-      const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 3600);
-    },
-    []
-  );
+  const notify = useCallback((text: string, tone: ToastMessage["tone"] = "default") => {
+    const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3600);
+  }, []);
 
-  const buildActivity = (
-    current: AppState,
-    category: ActivityCategory,
-    action: string,
-    target: string,
-    detail: string
-  ): ActivityEvent => ({
-    id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-    timestamp: new Date().toISOString(),
-    actor: current.account.contactName,
-    actorRole: "Admin",
-    category,
-    action,
-    target,
-    detail,
-    ipAddress: "197.243.44.109",
-  });
+  // Persist local demo state only when in demo mode
+  useEffect(() => {
+    if (state.account.authMode === "demo") {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+  }, [state]);
+
+  // Listen to Firebase Auth state
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (!user) {
+        return;
+      }
+      if (!user.emailVerified) {
+        const meta = pendingSignupRef.current;
+        setState((prev) => ({
+          ...prev,
+          account: {
+            ...prev.account,
+            id: user.uid,
+            firebaseUid: user.uid,
+            email: user.email || prev.account.email,
+            companyName: meta?.companyName || prev.account.companyName,
+            contactName: meta?.contactName || user.displayName || prev.account.contactName,
+            industry: meta?.industry || prev.account.industry,
+            authenticated: true,
+            authMode: "firebase_unverified",
+          },
+        }));
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Bootstrap Brand Workspace & attach scoped Firestore onSnapshot listeners once verified
+  useEffect(() => {
+    if (!firebaseUser || !firebaseUser.emailVerified) return;
+
+    const uid = firebaseUser.uid;
+    const unsubscribers: Array<() => void> = [];
+    let cancelled = false;
+
+    async function initWorkspaceAndListeners() {
+      const brandRef = doc(db, "brands", uid);
+      const privateRef = doc(db, "brands", uid, "private", "profile");
+
+      try {
+        const snap = await getDoc(brandRef);
+        if (!snap.exists()) {
+          const meta = pendingSignupRef.current;
+          const email = firebaseUser?.email || "brand@company.com";
+          const domain = email.split("@")[1] || "company.com";
+          const companyName = meta?.companyName || domain.split(".")[0].toUpperCase();
+          const contactName = meta?.contactName || firebaseUser?.displayName || "Brand Admin";
+          const industry = meta?.industry || "Consumer & Retail";
+          const planId: PlanId = meta?.planId || "growth";
+
+          await setDoc(brandRef, {
+            ownerUid: uid,
+            companyName: companyName.slice(0, 120),
+            domain: domain.slice(0, 120),
+            industry: industry.slice(0, 80),
+            location: "Kigali, Rwanda",
+            planId,
+            billingCycle: "monthly",
+            renewalDate: "2027-01-01",
+            walletBalance: 0,
+            escrowedBalance: 0,
+            seatsUsed: 1,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          await setDoc(privateRef, {
+            ownerUid: uid,
+            contactName: contactName.slice(0, 100),
+            email: email.slice(0, 160),
+            taxId: "",
+            billingAddress: "",
+            updatedAt: serverTimestamp(),
+          });
+
+          const actId = `act_${Date.now()}`;
+          await setDoc(doc(db, "brands", uid, "activityLog", actId), {
+            ownerUid: uid,
+            actor: contactName.slice(0, 100),
+            actorRole: "Admin",
+            category: "account",
+            action: "Brand workspace created",
+            target: companyName.slice(0, 160),
+            detail: `${email} verified work email on brands.agaseke.me.`,
+            ipAddress: "Web Session",
+            createdAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `brands/${uid}`);
+      }
+
+      if (cancelled) return;
+
+      // Reset workspace collections to live Firestore streams
+      setState((prev) => ({
+        ...prev,
+        account: {
+          ...prev.account,
+          id: uid,
+          firebaseUid: uid,
+          email: firebaseUser?.email || prev.account.email,
+          authenticated: true,
+          authMode: "firebase_verified",
+        },
+        campaigns: [],
+        submissions: [],
+        trackingLinks: [],
+        applications: [],
+        billing: {
+          ...prev.billing,
+          paymentMethods: [],
+          invoices: [],
+        },
+        activityLog: [],
+      }));
+
+      // 1. Brand root doc
+      unsubscribers.push(
+        onSnapshot(
+          brandRef,
+          (docSnap) => {
+            if (!docSnap.exists()) return;
+            const d = docSnap.data();
+            setState((prev) => ({
+              ...prev,
+              account: {
+                ...prev.account,
+                id: uid,
+                firebaseUid: uid,
+                companyName: String(d.companyName || prev.account.companyName),
+                domain: String(d.domain || prev.account.domain),
+                industry: String(d.industry || prev.account.industry),
+                location: String(d.location || prev.account.location),
+                authenticated: true,
+                authMode: "firebase_verified",
+              },
+              billing: {
+                ...prev.billing,
+                planId: (d.planId as PlanId) || "growth",
+                cycle: (d.billingCycle as BillingCycle) || "monthly",
+                renewalDate: String(d.renewalDate || "2027-01-01"),
+                walletBalance: Number(d.walletBalance ?? 0),
+                escrowedBalance: Number(d.escrowedBalance ?? 0),
+                seatsUsed: Number(d.seatsUsed ?? 1),
+              },
+            }));
+          },
+          (err) => handleFirestoreError(err, OperationType.GET, `brands/${uid}`)
+        )
+      );
+
+      // 2. Private PII profile
+      unsubscribers.push(
+        onSnapshot(
+          privateRef,
+          (docSnap) => {
+            if (!docSnap.exists()) return;
+            const d = docSnap.data();
+            setState((prev) => ({
+              ...prev,
+              account: {
+                ...prev.account,
+                contactName: String(d.contactName || prev.account.contactName),
+                email: String(d.email || prev.account.email),
+                taxId: String(d.taxId || ""),
+                billingAddress: String(d.billingAddress || ""),
+              },
+            }));
+          },
+          (err) => handleFirestoreError(err, OperationType.GET, `brands/${uid}/private/profile`)
+        )
+      );
+
+      // 3. Shared Verified Creators collection (read from existing agaseke.me creators database)
+      const creatorsQ = query(collection(db, "creators"), where("verified", "==", true));
+      unsubscribers.push(
+        onSnapshot(
+          creatorsQ,
+          (snap) => {
+            setFirebaseCreatorsCount(snap.size);
+            const list: Creator[] = snap.docs.map((d) => {
+              const data = d.data();
+              return {
+                id: d.id,
+                name: String(data.name || "Creator"),
+                handle: String(data.handle || d.id),
+                email: "",
+                avatar: data.avatar ? String(data.avatar) : undefined,
+                initials: String(data.initials || "CR"),
+                niche: String(data.niche || "General"),
+                location: String(data.location || "Rwanda"),
+                verified: Boolean(data.verified),
+                authProvider: "google.com",
+                primaryPlatform: (data.primaryPlatform as Creator["primaryPlatform"]) || "Instagram",
+                followers: Number(data.followers ?? 0),
+                avgViews: Number(data.avgViews ?? 0),
+                engagementRate: Number(data.engagementRate ?? 0),
+                completedCampaigns: Number(data.completedCampaigns ?? 0),
+                totalClicksGenerated: Number(data.totalClicksGenerated ?? 0),
+                relationship: "available",
+                audienceTopCities: Array.isArray(data.audienceTopCities)
+                  ? data.audienceTopCities.map(String)
+                  : [],
+                audienceAgeSplit: String(data.audienceAgeSplit || "18–34"),
+                rateRange: String(data.rateRange || "Custom"),
+              };
+            });
+            setState((prev) => {
+              const invitedList = prev.creators.filter((c) => c.externalInvite);
+              return {
+                ...prev,
+                creators: [...invitedList, ...list],
+              };
+            });
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, "creators")
+        )
+      );
+
+      // 4. Brand Campaigns
+      const campaignsQ = query(
+        collection(db, "brands", uid, "campaigns"),
+        where("ownerUid", "==", uid)
+      );
+      unsubscribers.push(
+        onSnapshot(
+          campaignsQ,
+          (snap) => {
+            const items: Campaign[] = snap.docs.map((d) => {
+              const data = d.data();
+              return {
+                id: d.id,
+                slug: String(data.slug || d.id),
+                title: String(data.title || ""),
+                type: (data.type as CampaignType) || "video",
+                status: (data.status as CampaignStatus) || "draft",
+                visibility: (data.visibility as CampaignVisibility) || "public",
+                objective: (data.objective as Campaign["objective"]) || "Conversions",
+                budget: Number(data.budget ?? 0),
+                spent: Number(data.spent ?? 0),
+                payoutModel: (data.payoutModel as Campaign["payoutModel"]) || "per_deliverable",
+                payoutRate: Number(data.payoutRate ?? 0),
+                destinationUrl: data.destinationUrl ? String(data.destinationUrl) : undefined,
+                brief: String(data.brief || ""),
+                deliverables: Array.isArray(data.deliverables) ? data.deliverables.map(String) : [],
+                assetUrls: Array.isArray(data.assetUrls) ? data.assetUrls.map(String) : [],
+                startDate: String(data.startDate || ""),
+                endDate: String(data.endDate || ""),
+                coverImage: data.coverImage ? String(data.coverImage) : undefined,
+                createdAt: tsToIso(data.createdAt),
+                enrolledCreatorIds: Array.isArray(data.enrolledCreatorIds)
+                  ? data.enrolledCreatorIds.map(String)
+                  : [],
+                series: [
+                  { date: "Nov 14", views: 0, clicks: 0, conversions: 0, spend: 0 },
+                  { date: "Nov 18", views: 0, clicks: 0, conversions: 0, spend: 0 },
+                  { date: "Nov 22", views: 0, clicks: 0, conversions: 0, spend: 0 },
+                  { date: "Nov 26", views: 0, clicks: 0, conversions: 0, spend: 0 },
+                  { date: "Nov 30", views: 0, clicks: 0, conversions: 0, spend: 0 },
+                  { date: "Dec 04", views: 0, clicks: 0, conversions: 0, spend: Number(data.spent ?? 0) },
+                ],
+              };
+            });
+            items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+            setState((prev) => ({ ...prev, campaigns: items }));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, `brands/${uid}/campaigns`)
+        )
+      );
+
+      // 5. Submissions
+      const subsQ = query(
+        collection(db, "brands", uid, "submissions"),
+        where("ownerUid", "==", uid)
+      );
+      unsubscribers.push(
+        onSnapshot(
+          subsQ,
+          (snap) => {
+            const items: Submission[] = snap.docs.map((d) => {
+              const data = d.data();
+              const m = (data.metrics || {}) as Record<string, number>;
+              return {
+                id: d.id,
+                campaignId: String(data.campaignId || ""),
+                creatorId: String(data.creatorId || ""),
+                type: (data.type as CampaignType) || "video",
+                platform: (data.platform as Submission["platform"]) || "Instagram",
+                title: String(data.title || ""),
+                postUrl: String(data.postUrl || ""),
+                thumbnail: data.thumbnail ? String(data.thumbnail) : undefined,
+                mediaUrl: data.mediaUrl ? String(data.mediaUrl) : undefined,
+                r2Key: data.r2Key ? String(data.r2Key) : undefined,
+                caption: String(data.caption || ""),
+                submittedAt: tsToIso(data.submittedAt),
+                status: (data.status as Submission["status"]) || "pending",
+                reviewNote: data.reviewNote ? String(data.reviewNote) : undefined,
+                reviewedAt: data.reviewedAt ? tsToIso(data.reviewedAt) : undefined,
+                payoutAmount: Number(data.payoutAmount ?? 0),
+                metrics: {
+                  views: Number(m.views ?? 0),
+                  likes: Number(m.likes ?? 0),
+                  comments: Number(m.comments ?? 0),
+                  shares: Number(m.shares ?? 0),
+                  clicks: Number(m.clicks ?? 0),
+                  conversions: Number(m.conversions ?? 0),
+                },
+              };
+            });
+            setState((prev) => ({ ...prev, submissions: items }));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, `brands/${uid}/submissions`)
+        )
+      );
+
+      // 6. Tracking Links
+      const linksQ = query(
+        collection(db, "brands", uid, "trackingLinks"),
+        where("ownerUid", "==", uid)
+      );
+      unsubscribers.push(
+        onSnapshot(
+          linksQ,
+          (snap) => {
+            const items: TrackingLink[] = snap.docs.map((d) => {
+              const data = d.data();
+              return {
+                id: d.id,
+                campaignId: String(data.campaignId || ""),
+                creatorId: String(data.creatorId || ""),
+                code: String(data.code || ""),
+                shortUrl: String(data.shortUrl || ""),
+                destinationUrl: String(data.destinationUrl || ""),
+                clicks: Number(data.clicks ?? 0),
+                uniqueVisitors: Number(data.uniqueVisitors ?? 0),
+                conversions: Number(data.conversions ?? 0),
+                revenue: Number(data.revenue ?? 0),
+                createdAt: tsToIso(data.createdAt),
+                lastClickedAt: tsToIso(data.lastClickedAt || data.createdAt),
+                active: data.active !== false,
+              };
+            });
+            items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+            setState((prev) => ({ ...prev, trackingLinks: items }));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, `brands/${uid}/trackingLinks`)
+        )
+      );
+
+      // 7. Applications
+      const appsQ = query(
+        collection(db, "brands", uid, "applications"),
+        where("ownerUid", "==", uid)
+      );
+      unsubscribers.push(
+        onSnapshot(
+          appsQ,
+          (snap) => {
+            const items: CampaignApplication[] = snap.docs.map((d) => {
+              const data = d.data();
+              return {
+                id: d.id,
+                campaignId: String(data.campaignId || ""),
+                creatorId: String(data.creatorId || ""),
+                pitch: String(data.pitch || ""),
+                proposedRate: Number(data.proposedRate ?? 0),
+                appliedAt: tsToIso(data.appliedAt),
+                status: (data.status as CampaignApplication["status"]) || "pending",
+              };
+            });
+            setState((prev) => ({ ...prev, applications: items }));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, `brands/${uid}/applications`)
+        )
+      );
+
+      // 8. External Invites
+      const invitesQ = query(
+        collection(db, "brands", uid, "invites"),
+        where("ownerUid", "==", uid)
+      );
+      unsubscribers.push(
+        onSnapshot(
+          invitesQ,
+          (snap) => {
+            const invites: Creator[] = snap.docs.map((d) => {
+              const data = d.data();
+              const name = String(data.name || "Creator");
+              const words = name.split(/\s+/);
+              const initials = ((words[0]?.[0] || "C") + (words[1]?.[0] || words[0]?.[1] || "")).toUpperCase();
+              return {
+                id: d.id,
+                name,
+                handle: String(data.handle || "creator"),
+                email: String(data.email || ""),
+                initials,
+                niche: String(data.niche || "General"),
+                location: "External Partner",
+                verified: false,
+                externalInvite: true,
+                primaryPlatform: (data.platform as Creator["primaryPlatform"]) || "Instagram",
+                followers: 0,
+                avgViews: 0,
+                engagementRate: 0,
+                completedCampaigns: 0,
+                totalClicksGenerated: 0,
+                relationship: "invited",
+                audienceTopCities: ["Pending agaseke.me verification"],
+                audienceAgeSplit: "Pending",
+                rateRange: "Custom",
+                invitedToCampaignId: data.campaignId ? String(data.campaignId) : undefined,
+                inviteCode: String(data.inviteCode || ""),
+                sesMessageId: data.sesMessageId ? String(data.sesMessageId) : undefined,
+              };
+            });
+            setState((prev) => ({
+              ...prev,
+              creators: [...invites, ...prev.creators.filter((c) => !c.externalInvite)],
+            }));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, `brands/${uid}/invites`)
+        )
+      );
+
+      // 9. Payment Methods
+      const pmQ = query(
+        collection(db, "brands", uid, "paymentMethods"),
+        where("ownerUid", "==", uid)
+      );
+      unsubscribers.push(
+        onSnapshot(
+          pmQ,
+          (snap) => {
+            const pms: PaymentMethod[] = snap.docs.map((d) => {
+              const data = d.data();
+              return {
+                id: d.id,
+                kind: (data.kind as PaymentMethod["kind"]) || "card",
+                label: String(data.label || "Card"),
+                brand: String(data.brand || "Visa"),
+                last4: String(data.last4 || "0000"),
+                expiry: data.expiry ? String(data.expiry) : undefined,
+                isDefault: Boolean(data.isDefault),
+              };
+            });
+            setState((prev) => ({
+              ...prev,
+              billing: { ...prev.billing, paymentMethods: pms },
+            }));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, `brands/${uid}/paymentMethods`)
+        )
+      );
+
+      // 10. Invoices
+      const invQ = query(
+        collection(db, "brands", uid, "invoices"),
+        where("ownerUid", "==", uid)
+      );
+      unsubscribers.push(
+        onSnapshot(
+          invQ,
+          (snap) => {
+            const invs: Invoice[] = snap.docs.map((d) => {
+              const data = d.data();
+              return {
+                id: d.id,
+                date: tsToIso(data.date),
+                description: String(data.description || ""),
+                amount: Number(data.amount ?? 0),
+                status: (data.status as Invoice["status"]) || "paid",
+                method: String(data.method || "Card"),
+              };
+            });
+            invs.sort((a, b) => b.date.localeCompare(a.date));
+            setState((prev) => ({
+              ...prev,
+              billing: { ...prev.billing, invoices: invs },
+            }));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, `brands/${uid}/invoices`)
+        )
+      );
+
+      // 11. Activity Log
+      const actQ = query(
+        collection(db, "brands", uid, "activityLog"),
+        where("ownerUid", "==", uid)
+      );
+      unsubscribers.push(
+        onSnapshot(
+          actQ,
+          (snap) => {
+            const events: ActivityEvent[] = snap.docs.map((d) => {
+              const data = d.data();
+              return {
+                id: d.id,
+                timestamp: tsToIso(data.createdAt),
+                actor: String(data.actor || "User"),
+                actorRole: String(data.actorRole || "Admin"),
+                category: (data.category as ActivityCategory) || "account",
+                action: String(data.action || ""),
+                target: String(data.target || ""),
+                detail: String(data.detail || ""),
+                ipAddress: String(data.ipAddress || "Web"),
+              };
+            });
+            events.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+            setState((prev) => ({ ...prev, activityLog: events }));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, `brands/${uid}/activityLog`)
+        )
+      );
+    }
+
+    void initWorkspaceAndListeners();
+
+    return () => {
+      cancelled = true;
+      unsubscribers.forEach((fn) => fn());
+    };
+  }, [firebaseUser]);
+
+  const isFirebaseLive = Boolean(firebaseUser && firebaseUser.emailVerified);
+
+  const writeActivity = useCallback(
+    (
+      currentAccount: AppState["account"],
+      category: ActivityCategory,
+      action: string,
+      target: string,
+      detail: string
+    ) => {
+      if (isFirebaseLive && firebaseUser) {
+        const uid = firebaseUser.uid;
+        const id = `act_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+        void setDoc(doc(db, "brands", uid, "activityLog", id), {
+          ownerUid: uid,
+          actor: (currentAccount.contactName || "Admin").slice(0, 100),
+          actorRole: "Admin",
+          category,
+          action: action.slice(0, 100),
+          target: target.slice(0, 160),
+          detail: detail.slice(0, 500),
+          ipAddress: "Web Session",
+          createdAt: serverTimestamp(),
+        }).catch((err) => handleFirestoreError(err, OperationType.CREATE, `brands/${uid}/activityLog/${id}`));
+        return;
+      }
+
+      const evt: ActivityEvent = {
+        id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        timestamp: new Date().toISOString(),
+        actor: currentAccount.contactName,
+        actorRole: "Admin",
+        category,
+        action,
+        target,
+        detail,
+        ipAddress: "197.243.44.109",
+      };
+      setState((prev) => ({ ...prev, activityLog: [evt, ...prev.activityLog] }));
+    },
+    [isFirebaseLive, firebaseUser]
+  );
 
   const logCustomActivity = useCallback(
     (category: ActivityCategory, action: string, target: string, detail: string) => {
-      setState((prev) => ({
-        ...prev,
-        activityLog: [buildActivity(prev, category, action, target, detail), ...prev.activityLog],
-      }));
+      writeActivity(state.account, category, action, target, detail);
     },
-    []
+    [state.account, writeActivity]
   );
 
-  const signInBrand = useCallback(
-    (params: {
-      companyName?: string;
-      contactName?: string;
+  const signUpWithWorkEmail = useCallback(
+    async (params: {
+      companyName: string;
+      contactName: string;
       email: string;
-      industry?: string;
-      isSignup?: boolean;
+      password: string;
+      industry: string;
+      planId?: PlanId;
     }) => {
-      setState((prev) => {
-        const updatedAccount = {
-          ...prev.account,
-          companyName: params.companyName?.trim() || prev.account.companyName,
-          contactName: params.contactName?.trim() || prev.account.contactName,
-          email: params.email.trim(),
-          industry: params.industry?.trim() || prev.account.industry,
-          authenticated: true,
-        };
-        const event: ActivityEvent = {
-          id: `act_${Date.now()}`,
-          timestamp: new Date().toISOString(),
-          actor: updatedAccount.contactName,
-          actorRole: "Admin",
-          category: "account",
-          action: params.isSignup ? "Brand account created" : "Signed in",
-          target: updatedAccount.companyName,
-          detail: `${updatedAccount.email} accessed brands.agaseke.me workspace.`,
-          ipAddress: "197.243.44.109",
-        };
-        return {
-          ...prev,
-          account: updatedAccount,
-          activityLog: [event, ...prev.activityLog],
-        };
-      });
-      notify(params.isSignup ? "Brand workspace created." : "Signed in to workspace.", "success");
+      pendingSignupRef.current = {
+        companyName: params.companyName,
+        contactName: params.contactName,
+        industry: params.industry,
+        planId: params.planId,
+      };
+      const cred = await createUserWithEmailAndPassword(auth, params.email, params.password);
+      if (params.contactName) {
+        await updateProfile(cred.user, { displayName: params.contactName });
+      }
+      await sendEmailVerification(cred.user);
+
+      // Dispatch welcome / onboarding email via Amazon SES Worker (non-blocking)
+      void sendEmailViaWorker({
+        toEmail: params.email,
+        subject: `Verify your work email for ${params.companyName} on Agaseke for Brands`,
+        textBody: `Welcome to Agaseke for Brands (brands.agaseke.me). Please verify your email address using the Firebase verification link sent to ${params.email} to activate your workspace.`,
+        category: "onboarding",
+      }).catch(() => {});
+
+      notify("Account created. Check your work inbox to verify your email.", "success");
     },
     [notify]
   );
 
-  const enterDemoWorkspace = useCallback(() => {
-    setState((prev) => {
-      if (prev.account.authenticated) return prev;
-      const event = buildActivity(
-        prev,
-        "account",
-        "Workspace opened",
-        prev.account.companyName,
-        "Entered interactive brand workspace."
-      );
-      return {
-        ...prev,
-        account: { ...prev.account, authenticated: true },
-        activityLog: [event, ...prev.activityLog],
-      };
-    });
-  }, []);
+  const signInWithWorkEmail = useCallback(
+    async (params: { email: string; password: string }) => {
+      const cred = await signInWithEmailAndPassword(auth, params.email, params.password);
+      if (!cred.user.emailVerified) {
+        notify("Signed in. Please verify your work email to unlock Firestore writes.");
+      } else {
+        notify("Signed in to brand workspace.", "success");
+      }
+    },
+    [notify]
+  );
 
-  const signOutBrand = useCallback(() => {
+  const resendVerificationEmail = useCallback(async () => {
+    if (!auth.currentUser) return;
+    await sendEmailVerification(auth.currentUser);
+    notify("Verification link re-sent to your work email.", "success");
+  }, [notify]);
+
+  const refreshVerificationStatus = useCallback(async (): Promise<boolean> => {
+    if (!auth.currentUser) return false;
+    await auth.currentUser.reload();
+    await auth.currentUser.getIdToken(true);
+    const verified = auth.currentUser.emailVerified;
+    if (verified) {
+      setFirebaseUser({ ...auth.currentUser } as User);
+      notify("Work email verified. Workspace is live.", "success");
+    } else {
+      notify("Email not verified yet. Open the link sent to your inbox.", "error");
+    }
+    return verified;
+  }, [notify]);
+
+  const enterDemoWorkspace = useCallback(() => {
+    if (firebaseUser) return;
     setState((prev) => ({
       ...prev,
-      account: { ...prev.account, authenticated: false },
-      activityLog: [
-        buildActivity(
-          prev,
-          "account",
-          "Signed out",
-          prev.account.companyName,
-          `${prev.account.email} ended workspace session.`
-        ),
-        ...prev.activityLog,
-      ],
+      account: { ...prev.account, authenticated: true, authMode: "demo" },
     }));
-  }, []);
+  }, [firebaseUser]);
+
+  const signOutBrand = useCallback(async () => {
+    if (auth.currentUser) {
+      await firebaseSignOut(auth);
+    }
+    setFirebaseUser(null);
+    setState(loadDemoState());
+    notify("Signed out.");
+  }, [notify]);
 
   const resetDemoData = useCallback(() => {
+    if (isFirebaseLive) {
+      notify("Sample data reset applies only to demo mode.");
+      return;
+    }
     localStorage.removeItem(STORAGE_KEY);
     setState({
       ...INITIAL_STATE,
-      account: { ...INITIAL_STATE.account, authenticated: true },
+      account: { ...INITIAL_STATE.account, authenticated: true, authMode: "demo" },
     });
-    notify("Workspace reset to initial sample data.");
-  }, [notify]);
+    notify("Workspace reset to sample data.");
+  }, [isFirebaseLive, notify]);
+
+  const syncSampleCreatorsToFirestore = useCallback(async () => {
+    if (!isFirebaseLive || !firebaseUser) {
+      notify("Sign in with a verified admin account first.", "error");
+      return;
+    }
+    try {
+      const batch = writeBatch(db);
+      for (const cr of INITIAL_STATE.creators.filter((c) => c.verified)) {
+        batch.set(doc(db, "creators", cr.id), {
+          name: cr.name.slice(0, 100),
+          handle: cr.handle.slice(0, 60),
+          ...(cr.avatar ? { avatar: cr.avatar } : {}),
+          initials: cr.initials.slice(0, 4),
+          niche: cr.niche.slice(0, 80),
+          location: cr.location.slice(0, 80),
+          verified: true,
+          authProvider: "google.com",
+          primaryPlatform: cr.primaryPlatform,
+          followers: cr.followers,
+          avgViews: cr.avgViews,
+          engagementRate: cr.engagementRate,
+          completedCampaigns: cr.completedCampaigns,
+          totalClicksGenerated: cr.totalClicksGenerated,
+          audienceAgeSplit: cr.audienceAgeSplit,
+          audienceTopCities: cr.audienceTopCities,
+          rateRange: cr.rateRange,
+        });
+      }
+      await batch.commit();
+      notify("Synced verified creators to Firestore.", "success");
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, "creators");
+    }
+  }, [isFirebaseLive, firebaseUser, notify]);
 
   const createCampaign = useCallback(
     (input: {
@@ -256,6 +913,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       destinationUrl?: string;
       brief: string;
       deliverables: string[];
+      assetUrls?: string[];
       startDate: string;
       endDate: string;
       status: "active" | "draft";
@@ -265,10 +923,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const id = `cmp_${Date.now()}`;
       const createdAt = new Date().toISOString();
       const enrolledCreatorIds = input.initialCreatorIds ?? [];
+      const destUrl = input.destinationUrl?.trim() || `https://kinyapay.rw/${slug}`;
+      const deliverables = input.deliverables.filter((d) => d.trim().length > 0).slice(0, 20);
+      const assetUrls = (input.assetUrls ?? []).slice(0, 20);
+
       const newCampaign: Campaign = {
         id,
         slug,
-        title: input.title.trim(),
+        title: input.title.trim().slice(0, 140),
         type: input.type,
         status: input.status,
         visibility: input.visibility,
@@ -277,9 +939,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         spent: 0,
         payoutModel: input.payoutModel,
         payoutRate: input.payoutRate,
-        destinationUrl: input.destinationUrl?.trim() || `https://kinyapay.rw/${slug}`,
-        brief: input.brief.trim(),
-        deliverables: input.deliverables.filter((d) => d.trim().length > 0),
+        destinationUrl: destUrl,
+        brief: input.brief.trim().slice(0, 2000),
+        deliverables,
+        assetUrls,
         startDate: input.startDate,
         endDate: input.endDate,
         createdAt,
@@ -294,55 +957,150 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ],
       };
 
-      setState((prev) => {
-        const autoLinks: TrackingLink[] = enrolledCreatorIds
-          .map((cid) => prev.creators.find((c) => c.id === cid))
-          .filter((c): c is Creator => Boolean(c))
-          .map((creator) => {
-            const code = generateLinkCode(creator.handle);
-            return {
-              id: `lnk_${Date.now()}_${code}`,
-              campaignId: id,
-              creatorId: creator.id,
-              code,
-              shortUrl: `https://agsk.me/r/${slug}/${code}`,
-              destinationUrl: newCampaign.destinationUrl || `https://kinyapay.rw/${slug}`,
-              clicks: 0,
-              uniqueVisitors: 0,
-              conversions: 0,
-              revenue: 0,
-              createdAt,
-              lastClickedAt: createdAt,
-              active: input.status === "active",
-            };
-          });
+      if (isFirebaseLive && firebaseUser) {
+        const uid = firebaseUser.uid;
+        void (async () => {
+          try {
+            await setDoc(doc(db, "brands", uid, "campaigns", id), {
+              brandId: uid,
+              ownerUid: uid,
+              slug,
+              title: newCampaign.title,
+              type: newCampaign.type,
+              status: newCampaign.status,
+              visibility: newCampaign.visibility,
+              objective: newCampaign.objective,
+              budget: newCampaign.budget,
+              spent: 0,
+              payoutModel: newCampaign.payoutModel,
+              payoutRate: newCampaign.payoutRate,
+              destinationUrl: destUrl.slice(0, 500),
+              brief: newCampaign.brief,
+              deliverables,
+              assetUrls,
+              enrolledCreatorIds,
+              startDate: newCampaign.startDate,
+              endDate: newCampaign.endDate,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
 
-        const updatedCreators = prev.creators.map((c) =>
-          enrolledCreatorIds.includes(c.id) && c.relationship === "available"
-            ? { ...c, relationship: "active" as const }
-            : c
-        );
+            if (newCampaign.visibility === "public" && newCampaign.status === "active") {
+              await setDoc(doc(db, "publicCampaigns", id), {
+                brandId: uid,
+                ownerUid: uid,
+                brandName: state.account.companyName.slice(0, 120),
+                slug,
+                title: newCampaign.title,
+                type: newCampaign.type,
+                status: "active",
+                objective: newCampaign.objective,
+                payoutModel: newCampaign.payoutModel,
+                payoutRate: newCampaign.payoutRate,
+                brief: newCampaign.brief,
+                endDate: newCampaign.endDate,
+                updatedAt: serverTimestamp(),
+              });
+            }
 
-        const visibilityLabel =
-          input.visibility === "public" ? "Public on agaseke.me" : "Invite-only";
-        const event = buildActivity(
-          prev,
-          "campaigns",
-          input.status === "active" ? "Campaign published" : "Draft created",
-          newCampaign.title,
-          `${visibilityLabel} ${input.type} campaign · $${input.budget.toLocaleString()} budget${
-            autoLinks.length > 0 ? ` · ${autoLinks.length} unique links issued` : ""
-          }.`
-        );
+            for (const cid of enrolledCreatorIds) {
+              const creator = state.creators.find((c) => c.id === cid);
+              if (!creator) continue;
+              const code = generateLinkCode(creator.handle);
+              const linkId = `lnk_${Date.now()}_${code}`;
+              const shortUrl = `https://agsk.me/r/${slug}/${code}`;
+              await setDoc(doc(db, "brands", uid, "trackingLinks", linkId), {
+                brandId: uid,
+                ownerUid: uid,
+                campaignId: id,
+                creatorId: creator.id,
+                code,
+                shortUrl,
+                destinationUrl: destUrl,
+                clicks: 0,
+                uniqueVisitors: 0,
+                conversions: 0,
+                revenue: 0,
+                active: newCampaign.status === "active",
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              void syncTrackingLinkToEdge({
+                code,
+                slug,
+                destinationUrl: destUrl,
+                campaignId: id,
+                creatorId: creator.id,
+                brandId: uid,
+                active: newCampaign.status === "active",
+              });
+            }
 
-        return {
-          ...prev,
-          campaigns: [newCampaign, ...prev.campaigns],
-          trackingLinks: [...autoLinks, ...prev.trackingLinks],
-          creators: updatedCreators,
-          activityLog: [event, ...prev.activityLog],
-        };
-      });
+            writeActivity(
+              state.account,
+              "campaigns",
+              input.status === "active" ? "Campaign published" : "Draft created",
+              newCampaign.title,
+              `${input.visibility} ${input.type} campaign · $${input.budget.toLocaleString()} budget.`
+            );
+          } catch (err) {
+            handleFirestoreError(err, OperationType.CREATE, `brands/${uid}/campaigns/${id}`);
+          }
+        })();
+      } else {
+        setState((prev) => {
+          const autoLinks: TrackingLink[] = enrolledCreatorIds
+            .map((cid) => prev.creators.find((c) => c.id === cid))
+            .filter((c): c is Creator => Boolean(c))
+            .map((creator) => {
+              const code = generateLinkCode(creator.handle);
+              const shortUrl = `https://agsk.me/r/${slug}/${code}`;
+              void syncTrackingLinkToEdge({
+                code,
+                slug,
+                destinationUrl: destUrl,
+                campaignId: id,
+                creatorId: creator.id,
+                brandId: prev.account.id,
+                active: input.status === "active",
+              });
+              return {
+                id: `lnk_${Date.now()}_${code}`,
+                campaignId: id,
+                creatorId: creator.id,
+                code,
+                shortUrl,
+                destinationUrl: destUrl,
+                clicks: 0,
+                uniqueVisitors: 0,
+                conversions: 0,
+                revenue: 0,
+                createdAt,
+                lastClickedAt: createdAt,
+                active: input.status === "active",
+              };
+            });
+
+          const evt: ActivityEvent = {
+            id: `act_${Date.now()}`,
+            timestamp: createdAt,
+            actor: prev.account.contactName,
+            actorRole: "Admin",
+            category: "campaigns",
+            action: input.status === "active" ? "Campaign published" : "Draft created",
+            target: newCampaign.title,
+            detail: `${input.visibility} ${input.type} campaign · $${input.budget.toLocaleString()} budget.`,
+            ipAddress: "197.243.44.109",
+          };
+
+          return {
+            ...prev,
+            campaigns: [newCampaign, ...prev.campaigns],
+            trackingLinks: [...autoLinks, ...prev.trackingLinks],
+            activityLog: [evt, ...prev.activityLog],
+          };
+        });
+      }
 
       notify(
         input.status === "active"
@@ -352,168 +1110,280 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       );
       return newCampaign;
     },
-    [notify]
+    [isFirebaseLive, firebaseUser, state.account, state.creators, writeActivity, notify]
   );
 
   const updateCampaignStatus = useCallback(
     (campaignId: string, status: CampaignStatus) => {
-      setState((prev) => {
-        const campaign = prev.campaigns.find((c) => c.id === campaignId);
-        if (!campaign) return prev;
-        return {
+      const campaign = state.campaigns.find((c) => c.id === campaignId);
+      if (!campaign) return;
+
+      if (isFirebaseLive && firebaseUser) {
+        const uid = firebaseUser.uid;
+        void (async () => {
+          try {
+            await updateDoc(doc(db, "brands", uid, "campaigns", campaignId), {
+              status,
+              updatedAt: serverTimestamp(),
+            });
+            if (campaign.visibility === "public") {
+              if (status === "active") {
+                await setDoc(doc(db, "publicCampaigns", campaignId), {
+                  brandId: uid,
+                  ownerUid: uid,
+                  brandName: state.account.companyName.slice(0, 120),
+                  slug: campaign.slug,
+                  title: campaign.title,
+                  type: campaign.type,
+                  status: "active",
+                  objective: campaign.objective,
+                  payoutModel: campaign.payoutModel,
+                  payoutRate: campaign.payoutRate,
+                  brief: campaign.brief,
+                  endDate: campaign.endDate,
+                  updatedAt: serverTimestamp(),
+                });
+              } else {
+                await deleteDoc(doc(db, "publicCampaigns", campaignId)).catch(() => {});
+              }
+            }
+            writeActivity(
+              state.account,
+              "campaigns",
+              `Campaign ${status}`,
+              campaign.title,
+              `Changed campaign status from ${campaign.status} to ${status}.`
+            );
+          } catch (err) {
+            handleFirestoreError(err, OperationType.UPDATE, `brands/${uid}/campaigns/${campaignId}`);
+          }
+        })();
+      } else {
+        setState((prev) => ({
           ...prev,
           campaigns: prev.campaigns.map((c) => (c.id === campaignId ? { ...c, status } : c)),
           trackingLinks: prev.trackingLinks.map((l) =>
             l.campaignId === campaignId ? { ...l, active: status === "active" } : l
           ),
-          activityLog: [
-            buildActivity(
-              prev,
-              "campaigns",
-              `Campaign ${status}`,
-              campaign.title,
-              `Changed campaign status from ${campaign.status} to ${status}.`
-            ),
-            ...prev.activityLog,
-          ],
-        };
-      });
+        }));
+        writeActivity(
+          state.account,
+          "campaigns",
+          `Campaign ${status}`,
+          campaign.title,
+          `Changed campaign status from ${campaign.status} to ${status}.`
+        );
+      }
       notify(`Campaign marked as ${status}.`);
     },
-    [notify]
+    [isFirebaseLive, firebaseUser, state.campaigns, state.account, writeActivity, notify]
   );
 
   const reviewSubmission = useCallback(
     (submissionId: string, decision: "approved" | "rejected", note?: string) => {
-      setState((prev) => {
-        const sub = prev.submissions.find((s) => s.id === submissionId);
-        if (!sub || sub.status === decision) return prev;
-        const creator = prev.creators.find((c) => c.id === sub.creatorId);
-        const now = new Date().toISOString();
-        const shouldCreditSpend = decision === "approved" && sub.status !== "approved";
-        const shouldRevertSpend = decision === "rejected" && sub.status === "approved";
+      const sub = state.submissions.find((s) => s.id === submissionId);
+      if (!sub || sub.status === decision) return;
+      const creator = state.creators.find((c) => c.id === sub.creatorId);
+      const campaign = state.campaigns.find((c) => c.id === sub.campaignId);
+      const now = new Date().toISOString();
 
-        const updatedCampaigns = prev.campaigns.map((c) => {
-          if (c.id !== sub.campaignId) return c;
-          const delta = shouldCreditSpend ? sub.payoutAmount : shouldRevertSpend ? -sub.payoutAmount : 0;
-          return { ...c, spent: Math.max(0, c.spent + delta) };
-        });
-
-        const walletDelta = shouldCreditSpend
-          ? -sub.payoutAmount
-          : shouldRevertSpend
-          ? sub.payoutAmount
-          : 0;
-
-        return {
-          ...prev,
-          submissions: prev.submissions.map((s) =>
-            s.id === submissionId
-              ? {
-                  ...s,
-                  status: decision,
-                  reviewNote: note?.trim() || s.reviewNote,
-                  reviewedAt: now,
-                }
-              : s
-          ),
-          campaigns: updatedCampaigns,
-          billing: {
-            ...prev.billing,
-            walletBalance: Math.max(0, prev.billing.walletBalance + walletDelta),
-          },
-          activityLog: [
-            buildActivity(
-              prev,
+      if (isFirebaseLive && firebaseUser) {
+        const uid = firebaseUser.uid;
+        void (async () => {
+          try {
+            await updateDoc(doc(db, "brands", uid, "submissions", submissionId), {
+              status: decision,
+              reviewNote: note?.trim() || "",
+              reviewedAt: now,
+              updatedAt: serverTimestamp(),
+            });
+            if (decision === "approved" && campaign) {
+              await updateDoc(doc(db, "brands", uid, "campaigns", campaign.id), {
+                spent: campaign.spent + sub.payoutAmount,
+                updatedAt: serverTimestamp(),
+              });
+            }
+            writeActivity(
+              state.account,
               "submissions",
               decision === "approved" ? "Submission approved" : "Submission rejected",
               sub.title,
-              decision === "approved"
-                ? `Approved @${creator?.handle ?? "creator"} deliverable; queued $${sub.payoutAmount} payout.`
-                : `Rejected @${creator?.handle ?? "creator"} deliverable${note?.trim() ? `: ${note.trim()}` : "."}`
+              `${decision} @${creator?.handle ?? "creator"} deliverable.`
+            );
+          } catch (err) {
+            handleFirestoreError(err, OperationType.UPDATE, `brands/${uid}/submissions/${submissionId}`);
+          }
+        })();
+      } else {
+        const shouldCreditSpend = decision === "approved" && sub.status !== "approved";
+        const shouldRevertSpend = decision === "rejected" && sub.status === "approved";
+        setState((prev) => ({
+          ...prev,
+          submissions: prev.submissions.map((s) =>
+            s.id === submissionId
+              ? { ...s, status: decision, reviewNote: note?.trim() || s.reviewNote, reviewedAt: now }
+              : s
+          ),
+          campaigns: prev.campaigns.map((c) => {
+            if (c.id !== sub.campaignId) return c;
+            const delta = shouldCreditSpend ? sub.payoutAmount : shouldRevertSpend ? -sub.payoutAmount : 0;
+            return { ...c, spent: Math.max(0, c.spent + delta) };
+          }),
+          billing: {
+            ...prev.billing,
+            walletBalance: Math.max(
+              0,
+              prev.billing.walletBalance +
+                (shouldCreditSpend ? -sub.payoutAmount : shouldRevertSpend ? sub.payoutAmount : 0)
             ),
-            ...prev.activityLog,
-          ],
-        };
-      });
+          },
+        }));
+        writeActivity(
+          state.account,
+          "submissions",
+          decision === "approved" ? "Submission approved" : "Submission rejected",
+          sub.title,
+          decision === "approved"
+            ? `Approved @${creator?.handle ?? "creator"} deliverable; queued $${sub.payoutAmount} payout.`
+            : `Rejected @${creator?.handle ?? "creator"} deliverable${note?.trim() ? `: ${note.trim()}` : "."}`
+        );
+      }
+
       notify(
         decision === "approved" ? "Submission approved and payout queued." : "Submission rejected.",
         decision === "approved" ? "success" : "default"
       );
     },
-    [notify]
+    [isFirebaseLive, firebaseUser, state.submissions, state.creators, state.campaigns, state.account, writeActivity, notify]
   );
 
   const respondToApplication = useCallback(
     (applicationId: string, decision: "accepted" | "declined") => {
-      setState((prev) => {
-        const app = prev.applications.find((a) => a.id === applicationId);
-        if (!app || app.status !== "pending") return prev;
-        const creator = prev.creators.find((c) => c.id === app.creatorId);
-        const campaign = prev.campaigns.find((c) => c.id === app.campaignId);
-        if (!creator || !campaign) return prev;
+      const app = state.applications.find((a) => a.id === applicationId);
+      if (!app || app.status !== "pending") return;
+      const creator = state.creators.find((c) => c.id === app.creatorId);
+      const campaign = state.campaigns.find((c) => c.id === app.campaignId);
+      if (!creator || !campaign) return;
 
-        const existingLink = prev.trackingLinks.find(
-          (l) => l.campaignId === campaign.id && l.creatorId === creator.id
-        );
-        const now = new Date().toISOString();
-        const newLinks = [...prev.trackingLinks];
-        let issuedUrl = existingLink?.shortUrl;
+      const code = generateLinkCode(creator.handle);
+      const shortUrl = `https://agsk.me/r/${campaign.slug}/${code}`;
+      const destUrl = campaign.destinationUrl || `https://kinyapay.rw/${campaign.slug}`;
 
-        if (decision === "accepted" && !existingLink) {
-          const code = generateLinkCode(creator.handle);
-          issuedUrl = `https://agsk.me/r/${campaign.slug}/${code}`;
-          newLinks.unshift({
-            id: `lnk_${Date.now()}_${code}`,
-            campaignId: campaign.id,
-            creatorId: creator.id,
-            code,
-            shortUrl: issuedUrl,
-            destinationUrl: campaign.destinationUrl || `https://kinyapay.rw/${campaign.slug}`,
-            clicks: 0,
-            uniqueVisitors: 0,
-            conversions: 0,
-            revenue: 0,
-            createdAt: now,
-            lastClickedAt: now,
-            active: campaign.status === "active",
-          });
-        }
-
-        return {
-          ...prev,
-          applications: prev.applications.map((a) =>
-            a.id === applicationId ? { ...a, status: decision } : a
-          ),
-          campaigns:
-            decision === "accepted"
-              ? prev.campaigns.map((c) =>
-                  c.id === campaign.id && !c.enrolledCreatorIds.includes(creator.id)
-                    ? { ...c, enrolledCreatorIds: [...c.enrolledCreatorIds, creator.id] }
-                    : c
-                )
-              : prev.campaigns,
-          creators:
-            decision === "accepted"
-              ? prev.creators.map((c) =>
-                  c.id === creator.id ? { ...c, relationship: "active" } : c
-                )
-              : prev.creators,
-          trackingLinks: newLinks,
-          activityLog: [
-            buildActivity(
-              prev,
+      if (isFirebaseLive && firebaseUser) {
+        const uid = firebaseUser.uid;
+        void (async () => {
+          try {
+            await updateDoc(doc(db, "brands", uid, "applications", applicationId), {
+              status: decision,
+              updatedAt: serverTimestamp(),
+            });
+            if (decision === "accepted") {
+              const linkId = `lnk_${Date.now()}_${code}`;
+              await setDoc(doc(db, "brands", uid, "trackingLinks", linkId), {
+                brandId: uid,
+                ownerUid: uid,
+                campaignId: campaign.id,
+                creatorId: creator.id,
+                code,
+                shortUrl,
+                destinationUrl: destUrl,
+                clicks: 0,
+                uniqueVisitors: 0,
+                conversions: 0,
+                revenue: 0,
+                active: campaign.status === "active",
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              void syncTrackingLinkToEdge({
+                code,
+                slug: campaign.slug,
+                destinationUrl: destUrl,
+                campaignId: campaign.id,
+                creatorId: creator.id,
+                brandId: uid,
+                active: campaign.status === "active",
+              });
+            }
+            writeActivity(
+              state.account,
               "creators",
               decision === "accepted" ? "Application accepted" : "Application declined",
               `${creator.name} → ${campaign.title}`,
               decision === "accepted"
-                ? `Enrolled @${creator.handle} and issued unique link ${issuedUrl?.replace("https://", "")}.`
+                ? `Enrolled @${creator.handle} and issued unique link.`
                 : `Declined application from @${creator.handle}.`
+            );
+          } catch (err) {
+            handleFirestoreError(err, OperationType.UPDATE, `brands/${uid}/applications/${applicationId}`);
+          }
+        })();
+      } else {
+        setState((prev) => {
+          const existingLink = prev.trackingLinks.find(
+            (l) => l.campaignId === campaign.id && l.creatorId === creator.id
+          );
+          const now = new Date().toISOString();
+          const newLinks = [...prev.trackingLinks];
+          if (decision === "accepted" && !existingLink) {
+            newLinks.unshift({
+              id: `lnk_${Date.now()}_${code}`,
+              campaignId: campaign.id,
+              creatorId: creator.id,
+              code,
+              shortUrl,
+              destinationUrl: destUrl,
+              clicks: 0,
+              uniqueVisitors: 0,
+              conversions: 0,
+              revenue: 0,
+              createdAt: now,
+              lastClickedAt: now,
+              active: campaign.status === "active",
+            });
+            void syncTrackingLinkToEdge({
+              code,
+              slug: campaign.slug,
+              destinationUrl: destUrl,
+              campaignId: campaign.id,
+              creatorId: creator.id,
+              brandId: prev.account.id,
+              active: campaign.status === "active",
+            });
+          }
+          return {
+            ...prev,
+            applications: prev.applications.map((a) =>
+              a.id === applicationId ? { ...a, status: decision } : a
             ),
-            ...prev.activityLog,
-          ],
-        };
-      });
+            campaigns:
+              decision === "accepted"
+                ? prev.campaigns.map((c) =>
+                    c.id === campaign.id && !c.enrolledCreatorIds.includes(creator.id)
+                      ? { ...c, enrolledCreatorIds: [...c.enrolledCreatorIds, creator.id] }
+                      : c
+                  )
+                : prev.campaigns,
+            creators:
+              decision === "accepted"
+                ? prev.creators.map((c) =>
+                    c.id === creator.id ? { ...c, relationship: "active" } : c
+                  )
+                : prev.creators,
+            trackingLinks: newLinks,
+          };
+        });
+        writeActivity(
+          state.account,
+          "creators",
+          decision === "accepted" ? "Application accepted" : "Application declined",
+          `${creator.name} → ${campaign.title}`,
+          decision === "accepted"
+            ? `Enrolled @${creator.handle} and issued unique link ${shortUrl.replace("https://", "")}.`
+            : `Declined application from @${creator.handle}.`
+        );
+      }
+
       notify(
         decision === "accepted"
           ? "Creator accepted and unique tracking link generated."
@@ -521,45 +1391,74 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         decision === "accepted" ? "success" : "default"
       );
     },
-    [notify]
+    [isFirebaseLive, firebaseUser, state.applications, state.creators, state.campaigns, state.account, writeActivity, notify]
   );
 
   const generateTrackingLink = useCallback(
     (campaignId: string, creatorId: string): TrackingLink | null => {
-      let created: TrackingLink | null = null;
-      setState((prev) => {
-        const campaign = prev.campaigns.find((c) => c.id === campaignId);
-        const creator = prev.creators.find((c) => c.id === creatorId);
-        if (!campaign || !creator) return prev;
+      const campaign = state.campaigns.find((c) => c.id === campaignId);
+      const creator = state.creators.find((c) => c.id === creatorId);
+      if (!campaign || !creator) return null;
 
-        const existing = prev.trackingLinks.find(
-          (l) => l.campaignId === campaignId && l.creatorId === creatorId
-        );
-        if (existing) {
-          created = existing;
-          return prev;
-        }
+      const existing = state.trackingLinks.find(
+        (l) => l.campaignId === campaignId && l.creatorId === creatorId
+      );
+      if (existing) {
+        notify("Unique link already assigned to this creator.");
+        return existing;
+      }
 
-        const code = generateLinkCode(creator.handle);
-        const now = new Date().toISOString();
-        const link: TrackingLink = {
-          id: `lnk_${Date.now()}_${code}`,
+      const code = generateLinkCode(creator.handle);
+      const now = new Date().toISOString();
+      const destUrl = campaign.destinationUrl || `https://kinyapay.rw/${campaign.slug}`;
+      const link: TrackingLink = {
+        id: `lnk_${Date.now()}_${code}`,
+        campaignId,
+        creatorId,
+        code,
+        shortUrl: `https://agsk.me/r/${campaign.slug}/${code}`,
+        destinationUrl: destUrl,
+        clicks: 0,
+        uniqueVisitors: 0,
+        conversions: 0,
+        revenue: 0,
+        createdAt: now,
+        lastClickedAt: now,
+        active: true,
+      };
+
+      void syncTrackingLinkToEdge({
+        code,
+        slug: campaign.slug,
+        destinationUrl: destUrl,
+        campaignId,
+        creatorId,
+        brandId: state.account.id,
+        active: true,
+      });
+
+      if (isFirebaseLive && firebaseUser) {
+        const uid = firebaseUser.uid;
+        void setDoc(doc(db, "brands", uid, "trackingLinks", link.id), {
+          brandId: uid,
+          ownerUid: uid,
           campaignId,
           creatorId,
           code,
-          shortUrl: `https://agsk.me/r/${campaign.slug}/${code}`,
-          destinationUrl: campaign.destinationUrl || `https://kinyapay.rw/${campaign.slug}`,
+          shortUrl: link.shortUrl,
+          destinationUrl: destUrl,
           clicks: 0,
           uniqueVisitors: 0,
           conversions: 0,
           revenue: 0,
-          createdAt: now,
-          lastClickedAt: now,
           active: true,
-        };
-        created = link;
-
-        return {
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }).catch((err) =>
+          handleFirestoreError(err, OperationType.CREATE, `brands/${uid}/trackingLinks/${link.id}`)
+        );
+      } else {
+        setState((prev) => ({
           ...prev,
           trackingLinks: [link, ...prev.trackingLinks],
           campaigns: prev.campaigns.map((c) =>
@@ -567,190 +1466,174 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               ? { ...c, enrolledCreatorIds: [...c.enrolledCreatorIds, creatorId] }
               : c
           ),
-          creators: prev.creators.map((c) =>
-            c.id === creatorId && c.relationship === "available"
-              ? { ...c, relationship: "active" }
-              : c
-          ),
-          activityLog: [
-            buildActivity(
-              prev,
-              "links",
-              "Tracking link issued",
-              link.shortUrl.replace("https://", ""),
-              `Assigned unique attribution link to @${creator.handle} for ${campaign.title}.`
-            ),
-            ...prev.activityLog,
-          ],
-        };
-      });
+        }));
+      }
+
+      writeActivity(
+        state.account,
+        "links",
+        "Tracking link issued",
+        link.shortUrl.replace("https://", ""),
+        `Assigned unique attribution link to @${creator.handle} for ${campaign.title}.`
+      );
       notify("Unique tracking link ready.", "success");
-      return created;
+      return link;
     },
-    [notify]
+    [isFirebaseLive, firebaseUser, state.campaigns, state.creators, state.trackingLinks, state.account, writeActivity, notify]
   );
 
   const toggleTrackingLink = useCallback(
     (linkId: string) => {
-      setState((prev) => {
-        const link = prev.trackingLinks.find((l) => l.id === linkId);
-        if (!link) return prev;
-        const nextActive = !link.active;
-        return {
+      const link = state.trackingLinks.find((l) => l.id === linkId);
+      if (!link) return;
+      const campaign = state.campaigns.find((c) => c.id === link.campaignId);
+      const nextActive = !link.active;
+
+      void syncTrackingLinkToEdge({
+        code: link.code,
+        slug: campaign?.slug || "campaign",
+        destinationUrl: link.destinationUrl,
+        campaignId: link.campaignId,
+        creatorId: link.creatorId,
+        brandId: state.account.id,
+        active: nextActive,
+      });
+
+      if (isFirebaseLive && firebaseUser) {
+        const uid = firebaseUser.uid;
+        void updateDoc(doc(db, "brands", uid, "trackingLinks", linkId), {
+          active: nextActive,
+          updatedAt: serverTimestamp(),
+        }).catch((err) =>
+          handleFirestoreError(err, OperationType.UPDATE, `brands/${uid}/trackingLinks/${linkId}`)
+        );
+      } else {
+        setState((prev) => ({
           ...prev,
           trackingLinks: prev.trackingLinks.map((l) =>
             l.id === linkId ? { ...l, active: nextActive } : l
           ),
-          activityLog: [
-            buildActivity(
-              prev,
-              "links",
-              nextActive ? "Tracking link resumed" : "Tracking link paused",
-              link.shortUrl.replace("https://", ""),
-              `Link tracking set to ${nextActive ? "active" : "paused"}.`
-            ),
-            ...prev.activityLog,
-          ],
-        };
-      });
+        }));
+      }
+
+      writeActivity(
+        state.account,
+        "links",
+        nextActive ? "Tracking link resumed" : "Tracking link paused",
+        link.shortUrl.replace("https://", ""),
+        `Link tracking set to ${nextActive ? "active" : "paused"}.`
+      );
     },
-    []
+    [isFirebaseLive, firebaseUser, state.trackingLinks, state.campaigns, state.account, writeActivity]
   );
 
-  const simulateLinkClick = useCallback((linkId: string, withConversion = false) => {
-    setState((prev) => {
-      const link = prev.trackingLinks.find((l) => l.id === linkId);
-      if (!link || !link.active) return prev;
+  const simulateLinkClick = useCallback(
+    (linkId: string, withConversion = false) => {
+      const link = state.trackingLinks.find((l) => l.id === linkId);
+      if (!link || !link.active) return;
       const now = new Date().toISOString();
       const addedClicks = 12;
       const addedUnique = 10;
       const addedConv = withConversion ? 2 : 1;
       const addedRev = addedConv * 30;
 
-      return {
-        ...prev,
-        trackingLinks: prev.trackingLinks.map((l) =>
-          l.id === linkId
-            ? {
-                ...l,
-                clicks: l.clicks + addedClicks,
-                uniqueVisitors: l.uniqueVisitors + addedUnique,
-                conversions: l.conversions + addedConv,
-                revenue: l.revenue + addedRev,
-                lastClickedAt: now,
-              }
-            : l
-        ),
-        campaigns: prev.campaigns.map((c) => {
-          if (c.id !== link.campaignId) return c;
-          const nextSeries = c.series.map((pt, idx) =>
-            idx === c.series.length - 1
+      if (isFirebaseLive && firebaseUser) {
+        const uid = firebaseUser.uid;
+        void updateDoc(doc(db, "brands", uid, "trackingLinks", linkId), {
+          clicks: link.clicks + addedClicks,
+          uniqueVisitors: link.uniqueVisitors + addedUnique,
+          conversions: link.conversions + addedConv,
+          revenue: link.revenue + addedRev,
+          lastClickedAt: now,
+          updatedAt: serverTimestamp(),
+        }).catch((err) =>
+          handleFirestoreError(err, OperationType.UPDATE, `brands/${uid}/trackingLinks/${linkId}`)
+        );
+      } else {
+        setState((prev) => ({
+          ...prev,
+          trackingLinks: prev.trackingLinks.map((l) =>
+            l.id === linkId
               ? {
-                  ...pt,
-                  clicks: pt.clicks + addedClicks,
-                  conversions: pt.conversions + addedConv,
+                  ...l,
+                  clicks: l.clicks + addedClicks,
+                  uniqueVisitors: l.uniqueVisitors + addedUnique,
+                  conversions: l.conversions + addedConv,
+                  revenue: l.revenue + addedRev,
+                  lastClickedAt: now,
                 }
-              : pt
-          );
-          const extraSpend =
-            c.payoutModel === "per_click"
-              ? Math.round(addedClicks * c.payoutRate)
-              : c.payoutModel === "per_conversion"
-              ? Math.round(addedConv * c.payoutRate)
-              : 0;
-          return { ...c, spent: c.spent + extraSpend, series: nextSeries };
-        }),
-        creators: prev.creators.map((cr) =>
-          cr.id === link.creatorId
-            ? { ...cr, totalClicksGenerated: cr.totalClicksGenerated + addedClicks }
-            : cr
-        ),
-      };
-    });
-    notify("Recorded +12 attributed clicks on tracking link.");
-  }, [notify]);
+              : l
+          ),
+          campaigns: prev.campaigns.map((c) => {
+            if (c.id !== link.campaignId) return c;
+            const nextSeries = c.series.map((pt, idx) =>
+              idx === c.series.length - 1
+                ? { ...pt, clicks: pt.clicks + addedClicks, conversions: pt.conversions + addedConv }
+                : pt
+            );
+            const extraSpend =
+              c.payoutModel === "per_click"
+                ? Math.round(addedClicks * c.payoutRate)
+                : c.payoutModel === "per_conversion"
+                ? Math.round(addedConv * c.payoutRate)
+                : 0;
+            return { ...c, spent: c.spent + extraSpend, series: nextSeries };
+          }),
+        }));
+      }
+      notify("Recorded +12 attributed clicks on tracking link.");
+    },
+    [isFirebaseLive, firebaseUser, state.trackingLinks, notify]
+  );
 
   const inviteCreatorToCampaign = useCallback(
     (creatorId: string, campaignId: string) => {
-      setState((prev) => {
-        const creator = prev.creators.find((c) => c.id === creatorId);
-        const campaign = prev.campaigns.find((c) => c.id === campaignId);
-        if (!creator || !campaign) return prev;
-
-        const hasLink = prev.trackingLinks.some(
-          (l) => l.campaignId === campaignId && l.creatorId === creatorId
+      generateTrackingLink(campaignId, creatorId);
+      const creator = state.creators.find((c) => c.id === creatorId);
+      const campaign = state.campaigns.find((c) => c.id === campaignId);
+      if (creator && campaign) {
+        writeActivity(
+          state.account,
+          "creators",
+          "Creator invited",
+          `${creator.name} → ${campaign.title}`,
+          `Sent campaign invite via agaseke.me to @${creator.handle} and issued unique tracking link.`
         );
-        const newLinks = [...prev.trackingLinks];
-        if (!hasLink) {
-          const code = generateLinkCode(creator.handle);
-          const now = new Date().toISOString();
-          newLinks.unshift({
-            id: `lnk_${Date.now()}_${code}`,
-            campaignId,
-            creatorId,
-            code,
-            shortUrl: `https://agsk.me/r/${campaign.slug}/${code}`,
-            destinationUrl: campaign.destinationUrl || `https://kinyapay.rw/${campaign.slug}`,
-            clicks: 0,
-            uniqueVisitors: 0,
-            conversions: 0,
-            revenue: 0,
-            createdAt: now,
-            lastClickedAt: now,
-            active: campaign.status === "active",
-          });
-        }
-
-        return {
-          ...prev,
-          creators: prev.creators.map((c) =>
-            c.id === creatorId
-              ? {
-                  ...c,
-                  relationship: c.relationship === "active" ? "active" : "invited",
-                  invitedToCampaignId: campaignId,
-                }
-              : c
-          ),
-          campaigns: prev.campaigns.map((c) =>
-            c.id === campaignId && !c.enrolledCreatorIds.includes(creatorId)
-              ? { ...c, enrolledCreatorIds: [...c.enrolledCreatorIds, creatorId] }
-              : c
-          ),
-          trackingLinks: newLinks,
-          activityLog: [
-            buildActivity(
-              prev,
-              "creators",
-              "Creator invited",
-              `${creator.name} → ${campaign.title}`,
-              `Sent campaign invite via agaseke.me to @${creator.handle} and pre-issued unique tracking link.`
-            ),
-            ...prev.activityLog,
-          ],
-        };
-      });
-      notify("Invite sent to creator on agaseke.me.", "success");
+      }
     },
-    [notify]
+    [generateTrackingLink, state.creators, state.campaigns, state.account, writeActivity]
   );
 
   const inviteExternalCreator = useCallback(
-    (input: {
+    async (input: {
       name: string;
       handle: string;
       email: string;
       platform: Creator["primaryPlatform"];
       niche: string;
       campaignId?: string;
-    }): Creator => {
+    }): Promise<Creator> => {
       const cleanHandle = input.handle.replace(/^@/, "").trim().toLowerCase() || "creator";
       const words = input.name.trim().split(/\s+/);
       const initials = ((words[0]?.[0] || "C") + (words[1]?.[0] || words[0]?.[1] || "")).toUpperCase();
       const inviteCode = `INV-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+      const inviteId = `inv_${Date.now()}`;
+
+      let sesMessageId = "";
+      try {
+        const emailRes = await sendEmailViaWorker({
+          toEmail: input.email.trim(),
+          subject: `${state.account.companyName} invited you to collaborate on agaseke.me`,
+          textBody: `Hi ${input.name.trim()}, ${state.account.companyName} invited you to join their creator campaign on Agaseke. Claim your invite code ${inviteCode} at https://agaseke.me/invite/${inviteCode} using Google Sign-In.`,
+          category: "creator-invite",
+        });
+        sesMessageId = emailRes.messageId;
+      } catch {
+        // Non-blocking if Worker URL not deployed yet
+      }
 
       const newCreator: Creator = {
-        id: `cr_${Date.now()}`,
+        id: inviteId,
         name: input.name.trim(),
         handle: cleanHandle,
         email: input.email.trim(),
@@ -771,44 +1654,85 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         rateRange: "Custom",
         invitedToCampaignId: input.campaignId || undefined,
         inviteCode,
+        sesMessageId,
       };
 
-      setState((prev) => {
-        const campaign = input.campaignId
-          ? prev.campaigns.find((c) => c.id === input.campaignId)
-          : undefined;
-        return {
+      if (isFirebaseLive && firebaseUser) {
+        const uid = firebaseUser.uid;
+        try {
+          await setDoc(doc(db, "brands", uid, "invites", inviteId), {
+            brandId: uid,
+            ownerUid: uid,
+            name: newCreator.name.slice(0, 100),
+            handle: cleanHandle.slice(0, 60),
+            email: newCreator.email.slice(0, 160),
+            platform: newCreator.primaryPlatform,
+            niche: newCreator.niche.slice(0, 80),
+            ...(input.campaignId ? { campaignId: input.campaignId } : {}),
+            inviteCode,
+            ...(sesMessageId ? { sesMessageId } : {}),
+            createdAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, `brands/${uid}/invites/${inviteId}`);
+        }
+      } else {
+        setState((prev) => ({
           ...prev,
           creators: [newCreator, ...prev.creators],
-          activityLog: [
-            buildActivity(
-              prev,
-              "creators",
-              "External invite sent",
-              `${newCreator.name} (@${newCreator.handle})`,
-              `Invited existing partner via ${newCreator.email} (code ${inviteCode})${
-                campaign ? ` for ${campaign.title}` : ""
-              }.`
-            ),
-            ...prev.activityLog,
-          ],
-        };
-      });
-      notify(`Invite sent to ${newCreator.name}.`, "success");
+        }));
+      }
+
+      writeActivity(
+        state.account,
+        "creators",
+        "External invite sent",
+        `${newCreator.name} (@${newCreator.handle})`,
+        `Invited partner via ${newCreator.email} (code ${inviteCode})${
+          sesMessageId ? ` · SES ref ${sesMessageId}` : ""
+        }.`
+      );
+      notify(`Invite queued for ${newCreator.name}.`, "success");
       return newCreator;
     },
-    [notify]
+    [isFirebaseLive, firebaseUser, state.account, writeActivity, notify]
   );
 
   const switchPlan = useCallback(
     (planId: PlanId, cycle: BillingCycle) => {
-      setState((prev) => {
-        const plan = PLANS.find((p) => p.id === planId);
-        if (!plan) return prev;
-        const unitPrice = cycle === "annual" ? plan.annualMonthlyPrice * 12 : plan.monthlyPrice;
-        const invoiceId = `INV-2026-${Math.floor(150 + Math.random() * 840)}`;
-        const defaultMethod = prev.billing.paymentMethods.find((m) => m.isDefault);
-        return {
+      const plan = PLANS.find((p) => p.id === planId);
+      if (!plan) return;
+      const unitPrice = cycle === "annual" ? plan.annualMonthlyPrice * 12 : plan.monthlyPrice;
+      const invoiceId = `INV-2026-${Math.floor(150 + Math.random() * 840)}`;
+      const defaultMethod = state.billing.paymentMethods.find((m) => m.isDefault);
+      const methodLabel = defaultMethod
+        ? `${defaultMethod.brand} •••• ${defaultMethod.last4}`
+        : "Visa •••• 4821";
+      const desc = `${plan.name} Plan — ${cycle === "annual" ? "Annual" : "Monthly"} Subscription`;
+
+      if (isFirebaseLive && firebaseUser) {
+        const uid = firebaseUser.uid;
+        void (async () => {
+          try {
+            await updateDoc(doc(db, "brands", uid), {
+              planId,
+              billingCycle: cycle,
+              updatedAt: serverTimestamp(),
+            });
+            await setDoc(doc(db, "brands", uid, "invoices", invoiceId), {
+              ownerUid: uid,
+              date: serverTimestamp(),
+              description: desc,
+              amount: unitPrice,
+              status: "paid",
+              method: methodLabel,
+            });
+          } catch (err) {
+            handleFirestoreError(err, OperationType.UPDATE, `brands/${uid}`);
+          }
+        })();
+      } else {
+        setState((prev) => ({
           ...prev,
           billing: {
             ...prev.billing,
@@ -818,42 +1742,59 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               {
                 id: invoiceId,
                 date: new Date().toISOString(),
-                description: `${plan.name} Plan — ${cycle === "annual" ? "Annual" : "Monthly"} Subscription`,
+                description: desc,
                 amount: unitPrice,
                 status: "paid",
-                method: defaultMethod
-                  ? `${defaultMethod.brand} •••• ${defaultMethod.last4}`
-                  : "Visa •••• 4821",
+                method: methodLabel,
               },
               ...prev.billing.invoices,
             ],
           },
-          activityLog: [
-            buildActivity(
-              prev,
-              "billing",
-              "Subscription updated",
-              `${plan.name} (${cycle})`,
-              `Switched subscription plan to ${plan.name} billed ${cycle} ($${unitPrice.toLocaleString()}).`
-            ),
-            ...prev.activityLog,
-          ],
-        };
-      });
+        }));
+      }
+      writeActivity(
+        state.account,
+        "billing",
+        "Subscription updated",
+        `${plan.name} (${cycle})`,
+        `Switched plan to ${plan.name} billed ${cycle} ($${unitPrice.toLocaleString()}).`
+      );
       notify("Subscription plan updated.", "success");
     },
-    [notify]
+    [isFirebaseLive, firebaseUser, state.billing.paymentMethods, state.account, writeActivity, notify]
   );
 
   const topUpWallet = useCallback(
     (amount: number, paymentMethodId: string) => {
       if (amount <= 0) return;
-      setState((prev) => {
-        const method =
-          prev.billing.paymentMethods.find((m) => m.id === paymentMethodId) ||
-          prev.billing.paymentMethods[0];
-        const invoiceId = `INV-2026-${Math.floor(150 + Math.random() * 840)}`;
-        return {
+      const method =
+        state.billing.paymentMethods.find((m) => m.id === paymentMethodId) ||
+        state.billing.paymentMethods[0];
+      const invoiceId = `INV-2026-${Math.floor(150 + Math.random() * 840)}`;
+      const methodLabel = method ? `${method.brand} •••• ${method.last4}` : "Card";
+
+      if (isFirebaseLive && firebaseUser) {
+        const uid = firebaseUser.uid;
+        void (async () => {
+          try {
+            await updateDoc(doc(db, "brands", uid), {
+              walletBalance: state.billing.walletBalance + amount,
+              updatedAt: serverTimestamp(),
+            });
+            await setDoc(doc(db, "brands", uid, "invoices", invoiceId), {
+              ownerUid: uid,
+              date: serverTimestamp(),
+              description: "Creator Payout Wallet Top-Up",
+              amount,
+              status: "paid",
+              method: methodLabel,
+            });
+          } catch (err) {
+            handleFirestoreError(err, OperationType.UPDATE, `brands/${uid}`);
+          }
+        })();
+      } else {
+        setState((prev) => ({
           ...prev,
           billing: {
             ...prev.billing,
@@ -865,75 +1806,99 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 description: "Creator Payout Wallet Top-Up",
                 amount,
                 status: "paid",
-                method: method ? `${method.brand} •••• ${method.last4}` : "Card",
+                method: methodLabel,
               },
               ...prev.billing.invoices,
             ],
           },
-          activityLog: [
-            buildActivity(
-              prev,
-              "billing",
-              "Wallet topped up",
-              invoiceId,
-              `Added $${amount.toLocaleString()} via ${method?.brand ?? "Card"} •••• ${method?.last4 ?? "0000"}.`
-            ),
-            ...prev.activityLog,
-          ],
-        };
-      });
+        }));
+      }
+      writeActivity(
+        state.account,
+        "billing",
+        "Wallet topped up",
+        invoiceId,
+        `Added $${amount.toLocaleString()} via ${methodLabel}.`
+      );
       notify(`Added $${amount.toLocaleString()} to payout wallet.`, "success");
     },
-    [notify]
+    [isFirebaseLive, firebaseUser, state.billing.paymentMethods, state.billing.walletBalance, state.account, writeActivity, notify]
   );
 
   const addPaymentMethod = useCallback(
-    (input: {
-      kind: "card" | "momo";
-      label: string;
-      brand: string;
-      last4: string;
-      expiry?: string;
-    }) => {
-      setState((prev) => {
-        const method: PaymentMethod = {
-          id: `pm_${Date.now()}`,
+    (input: { kind: "card" | "momo"; label: string; brand: string; last4: string; expiry?: string }) => {
+      const id = `pm_${Date.now()}`;
+      const isDefault = state.billing.paymentMethods.length === 0;
+      const last4 = input.last4.slice(-4);
+
+      if (isFirebaseLive && firebaseUser) {
+        const uid = firebaseUser.uid;
+        void setDoc(doc(db, "brands", uid, "paymentMethods", id), {
+          ownerUid: uid,
           kind: input.kind,
-          label: input.label.trim(),
-          brand: input.brand,
-          last4: input.last4.slice(-4),
-          expiry: input.expiry,
-          isDefault: prev.billing.paymentMethods.length === 0,
-        };
-        return {
+          label: input.label.trim().slice(0, 80),
+          brand: input.brand.slice(0, 40),
+          last4,
+          ...(input.expiry ? { expiry: input.expiry.slice(0, 10) } : {}),
+          isDefault,
+          createdAt: serverTimestamp(),
+        }).catch((err) =>
+          handleFirestoreError(err, OperationType.CREATE, `brands/${uid}/paymentMethods/${id}`)
+        );
+      } else {
+        setState((prev) => ({
           ...prev,
           billing: {
             ...prev.billing,
-            paymentMethods: [...prev.billing.paymentMethods, method],
+            paymentMethods: [
+              ...prev.billing.paymentMethods,
+              {
+                id,
+                kind: input.kind,
+                label: input.label.trim(),
+                brand: input.brand,
+                last4,
+                expiry: input.expiry,
+                isDefault,
+              },
+            ],
           },
-          activityLog: [
-            buildActivity(
-              prev,
-              "billing",
-              "Payment method added",
-              `${method.brand} •••• ${method.last4}`,
-              `Added ${method.label} to brand billing settings.`
-            ),
-            ...prev.activityLog,
-          ],
-        };
-      });
+        }));
+      }
+      writeActivity(
+        state.account,
+        "billing",
+        "Payment method added",
+        `${input.brand} •••• ${last4}`,
+        `Added ${input.label.trim()} to brand billing settings.`
+      );
       notify("Payment method saved.", "success");
     },
-    [notify]
+    [isFirebaseLive, firebaseUser, state.billing.paymentMethods.length, state.account, writeActivity, notify]
   );
 
   const setDefaultPaymentMethod = useCallback(
     (methodId: string) => {
-      setState((prev) => {
-        const method = prev.billing.paymentMethods.find((m) => m.id === methodId);
-        if (!method) return prev;
-        return {
+      const method = state.billing.paymentMethods.find((m) => m.id === methodId);
+      if (!method) return;
+
+      if (isFirebaseLive && firebaseUser) {
+        const uid = firebaseUser.uid;
+        void (async () => {
+          try {
+            const batch = writeBatch(db);
+            for (const pm of state.billing.paymentMethods) {
+              batch.update(doc(db, "brands", uid, "paymentMethods", pm.id), {
+                isDefault: pm.id === methodId,
+              });
+            }
+            await batch.commit();
+          } catch (err) {
+            handleFirestoreError(err, OperationType.UPDATE, `brands/${uid}/paymentMethods`);
+          }
+        })();
+      } else {
+        setState((prev) => ({
           ...prev,
           billing: {
             ...prev.billing,
@@ -942,93 +1907,115 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               isDefault: m.id === methodId,
             })),
           },
-          activityLog: [
-            buildActivity(
-              prev,
-              "billing",
-              "Default payment changed",
-              `${method.brand} •••• ${method.last4}`,
-              `Set ${method.label} as default billing method.`
-            ),
-            ...prev.activityLog,
-          ],
-        };
-      });
+        }));
+      }
+      writeActivity(
+        state.account,
+        "billing",
+        "Default payment changed",
+        `${method.brand} •••• ${method.last4}`,
+        `Set ${method.label} as default billing method.`
+      );
       notify("Default payment method updated.");
     },
-    [notify]
+    [isFirebaseLive, firebaseUser, state.billing.paymentMethods, state.account, writeActivity, notify]
   );
 
   const removePaymentMethod = useCallback(
     (methodId: string) => {
-      setState((prev) => {
-        const method = prev.billing.paymentMethods.find((m) => m.id === methodId);
-        if (!method || prev.billing.paymentMethods.length <= 1) return prev;
-        const remaining = prev.billing.paymentMethods.filter((m) => m.id !== methodId);
-        if (method.isDefault && remaining[0]) {
-          remaining[0] = { ...remaining[0], isDefault: true };
-        }
-        return {
-          ...prev,
-          billing: {
-            ...prev.billing,
-            paymentMethods: remaining,
-          },
-          activityLog: [
-            buildActivity(
-              prev,
-              "billing",
-              "Payment method removed",
-              `${method.brand} •••• ${method.last4}`,
-              `Removed ${method.label} from brand billing.`
-            ),
-            ...prev.activityLog,
-          ],
-        };
-      });
+      const method = state.billing.paymentMethods.find((m) => m.id === methodId);
+      if (!method || state.billing.paymentMethods.length <= 1) return;
+
+      if (isFirebaseLive && firebaseUser) {
+        const uid = firebaseUser.uid;
+        void deleteDoc(doc(db, "brands", uid, "paymentMethods", methodId)).catch((err) =>
+          handleFirestoreError(err, OperationType.DELETE, `brands/${uid}/paymentMethods/${methodId}`)
+        );
+      } else {
+        setState((prev) => {
+          const remaining = prev.billing.paymentMethods.filter((m) => m.id !== methodId);
+          if (method.isDefault && remaining[0]) {
+            remaining[0] = { ...remaining[0], isDefault: true };
+          }
+          return {
+            ...prev,
+            billing: { ...prev.billing, paymentMethods: remaining },
+          };
+        });
+      }
+      writeActivity(
+        state.account,
+        "billing",
+        "Payment method removed",
+        `${method.brand} •••• ${method.last4}`,
+        `Removed ${method.label} from brand billing.`
+      );
       notify("Payment method removed.");
     },
-    [notify]
+    [isFirebaseLive, firebaseUser, state.billing.paymentMethods, state.account, writeActivity, notify]
   );
 
   const updateBillingDetails = useCallback(
     (input: { companyName: string; taxId: string; billingAddress: string; email: string }) => {
-      setState((prev) => ({
-        ...prev,
-        account: {
-          ...prev.account,
-          companyName: input.companyName.trim(),
-          taxId: input.taxId.trim(),
-          billingAddress: input.billingAddress.trim(),
-          email: input.email.trim(),
-        },
-        activityLog: [
-          buildActivity(
-            prev,
-            "account",
-            "Billing profile updated",
-            input.companyName.trim(),
-            `Updated invoice recipient email and tax ID (${input.taxId.trim()}).`
-          ),
-          ...prev.activityLog,
-        ],
-      }));
+      if (isFirebaseLive && firebaseUser) {
+        const uid = firebaseUser.uid;
+        void (async () => {
+          try {
+            await updateDoc(doc(db, "brands", uid), {
+              companyName: input.companyName.trim().slice(0, 120),
+              updatedAt: serverTimestamp(),
+            });
+            await updateDoc(doc(db, "brands", uid, "private", "profile"), {
+              email: input.email.trim().slice(0, 160),
+              taxId: input.taxId.trim().slice(0, 64),
+              billingAddress: input.billingAddress.trim().slice(0, 240),
+              updatedAt: serverTimestamp(),
+            });
+          } catch (err) {
+            handleFirestoreError(err, OperationType.UPDATE, `brands/${uid}/private/profile`);
+          }
+        })();
+      } else {
+        setState((prev) => ({
+          ...prev,
+          account: {
+            ...prev.account,
+            companyName: input.companyName.trim(),
+            taxId: input.taxId.trim(),
+            billingAddress: input.billingAddress.trim(),
+            email: input.email.trim(),
+          },
+        }));
+      }
+      writeActivity(
+        state.account,
+        "account",
+        "Billing profile updated",
+        input.companyName.trim(),
+        `Updated invoice recipient email and tax ID (${input.taxId.trim()}).`
+      );
       notify("Billing details saved.", "success");
     },
-    [notify]
+    [isFirebaseLive, firebaseUser, state.account, writeActivity, notify]
   );
 
   return (
     <AppContext.Provider
       value={{
         state,
+        authReady,
+        firebaseCreatorsCount,
         toasts,
         notify,
         dismissToast,
-        signInBrand,
+        signUpWithWorkEmail,
+        signInWithWorkEmail,
+        resendVerificationEmail,
+        refreshVerificationStatus,
         enterDemoWorkspace,
         signOutBrand,
         resetDemoData,
+        syncSampleCreatorsToFirestore,
         createCampaign,
         updateCampaignStatus,
         reviewSubmission,

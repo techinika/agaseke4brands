@@ -1,0 +1,50 @@
+name = "agaseke-edge"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+[vars]
+APP_DOMAIN = "brands.agaseke.me"
+SHORTLINK_DOMAIN = "agsk.me"
+AWS_SES_REGION = "eu-west-1"
+SES_FROM_EMAIL = "notifications@agaseke.me"
+R2_PUBLIC_BASE_URL = "https://cdn.agsk.me"
+
+# Cloudflare R2 for all brand & creator media uploads
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "agaseke-brands-media"
+
+# Cloudflare KV for sub-10ms agsk.me tracking link redirects
+[[kv_namespaces]]
+binding = "LINKS_KV"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# Cloudflare Queues for reliable Amazon SES email delivery & click attribution
+[[queues.producers]]
+binding = "EMAIL_QUEUE"
+queue = "agaseke-ses-emails"
+
+[[queues.consumers]]
+queue = "agaseke-ses-emails"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 3
+
+[[queues.producers]]
+binding = "CLICK_EVENTS_QUEUE"
+queue = "agaseke-link-clicks"
+
+[[queues.consumers]]
+queue = "agaseke-link-clicks"
+max_batch_size = 50
+max_batch_timeout = 10
+
+# Hourly cron to trigger social post metrics refresh
+[triggers]
+crons = ["0 * * * *"]
+
+# Required Wrangler Secrets (run `npx wrangler secret put <NAME>`):
+# - WORKER_SHARED_SECRET
+# - AWS_ACCESS_KEY_ID
+# - AWS_SECRET_ACCESS_KEY
+# - TURNSTILE_SECRET_KEY

@@ -1,0 +1,293 @@
+{
+  "entities": {
+    "CreatorProfile": {
+      "title": "CreatorProfile",
+      "description": "Public verified creator portfolio sourced from agaseke.me without private PII.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "handle": { "type": "string", "minLength": 2, "maxLength": 60, "pattern": "^[a-zA-Z0-9_.-]+$" },
+        "avatar": { "type": "string", "maxLength": 500 },
+        "initials": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "niche": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "location": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "verified": { "type": "boolean" },
+        "authProvider": { "type": "string", "enum": ["google.com"] },
+        "primaryPlatform": { "type": "string", "enum": ["YouTube", "TikTok", "Instagram", "X"] },
+        "followers": { "type": "number" },
+        "avgViews": { "type": "number" },
+        "engagementRate": { "type": "number" },
+        "completedCampaigns": { "type": "number" },
+        "totalClicksGenerated": { "type": "number" },
+        "audienceAgeSplit": { "type": "string", "maxLength": 60 },
+        "audienceTopCities": { "type": "array" },
+        "rateRange": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["name", "handle", "initials", "niche", "location", "verified", "primaryPlatform", "followers", "avgViews", "engagementRate"]
+    },
+    "BrandWorkspace": {
+      "title": "BrandWorkspace",
+      "description": "Brand organization document owned by a work-email Firebase Auth user.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "companyName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "domain": { "type": "string", "maxLength": 120 },
+        "industry": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "location": { "type": "string", "maxLength": 100 },
+        "planId": { "type": "string", "enum": ["starter", "growth", "enterprise"] },
+        "billingCycle": { "type": "string", "enum": ["monthly", "annual"] },
+        "renewalDate": { "type": "string", "maxLength": 32 },
+        "walletBalance": { "type": "number" },
+        "escrowedBalance": { "type": "number" },
+        "seatsUsed": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "companyName", "industry", "planId", "billingCycle", "walletBalance", "escrowedBalance", "createdAt", "updatedAt"]
+    },
+    "BrandPrivateProfile": {
+      "title": "BrandPrivateProfile",
+      "description": "Isolated PII and tax details for a brand workspace owner.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "contactName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "taxId": { "type": "string", "maxLength": 64 },
+        "billingAddress": { "type": "string", "maxLength": 240 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "contactName", "email", "updatedAt"]
+    },
+    "Campaign": {
+      "title": "Campaign",
+      "description": "Brand marketing campaign (video, photo, or link) stored inside the brand's collection.",
+      "type": "object",
+      "properties": {
+        "brandId": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-z0-9-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "type": { "type": "string", "enum": ["video", "photo", "link"] },
+        "status": { "type": "string", "enum": ["active", "draft", "paused", "completed"] },
+        "visibility": { "type": "string", "enum": ["public", "invite_only"] },
+        "objective": { "type": "string", "enum": ["Awareness", "Traffic", "Conversions", "Product Launch"] },
+        "budget": { "type": "number" },
+        "spent": { "type": "number" },
+        "payoutModel": { "type": "string", "enum": ["per_deliverable", "per_click", "per_conversion"] },
+        "payoutRate": { "type": "number" },
+        "destinationUrl": { "type": "string", "maxLength": 500 },
+        "brief": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "deliverables": { "type": "array" },
+        "assetUrls": { "type": "array" },
+        "enrolledCreatorIds": { "type": "array" },
+        "startDate": { "type": "string", "maxLength": 32 },
+        "endDate": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["brandId", "ownerUid", "slug", "title", "type", "status", "visibility", "objective", "budget", "spent", "payoutModel", "payoutRate", "brief", "startDate", "endDate", "createdAt", "updatedAt"]
+    },
+    "PublicCampaignListing": {
+      "title": "PublicCampaignListing",
+      "description": "Publicly discoverable campaign mirror for verified agaseke.me creators.",
+      "type": "object",
+      "properties": {
+        "brandId": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "brandName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-z0-9-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "type": { "type": "string", "enum": ["video", "photo", "link"] },
+        "status": { "type": "string", "enum": ["active", "paused", "completed"] },
+        "objective": { "type": "string", "maxLength": 60 },
+        "payoutModel": { "type": "string", "enum": ["per_deliverable", "per_click", "per_conversion"] },
+        "payoutRate": { "type": "number" },
+        "brief": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "endDate": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["brandId", "ownerUid", "brandName", "slug", "title", "type", "status", "payoutModel", "payoutRate", "brief", "updatedAt"]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Creator deliverable submitted for brand approval or rejection.",
+      "type": "object",
+      "properties": {
+        "brandId": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "campaignId": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "creatorId": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["video", "photo", "link"] },
+        "platform": { "type": "string", "enum": ["YouTube", "TikTok", "Instagram", "X", "Web"] },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "postUrl": { "type": "string", "maxLength": 500 },
+        "mediaUrl": { "type": "string", "maxLength": 500 },
+        "r2Key": { "type": "string", "maxLength": 260 },
+        "caption": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "payoutAmount": { "type": "number" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["brandId", "ownerUid", "campaignId", "creatorId", "type", "platform", "title", "postUrl", "status", "payoutAmount", "submittedAt", "updatedAt"]
+    },
+    "TrackingLink": {
+      "title": "TrackingLink",
+      "description": "Unique creator attribution URL issued per creator per campaign.",
+      "type": "object",
+      "properties": {
+        "brandId": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "campaignId": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "creatorId": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "code": { "type": "string", "minLength": 4, "maxLength": 32, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "shortUrl": { "type": "string", "maxLength": 300 },
+        "destinationUrl": { "type": "string", "maxLength": 500 },
+        "clicks": { "type": "number" },
+        "uniqueVisitors": { "type": "number" },
+        "conversions": { "type": "number" },
+        "revenue": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["brandId", "ownerUid", "campaignId", "creatorId", "code", "shortUrl", "destinationUrl", "clicks", "uniqueVisitors", "conversions", "revenue", "active", "createdAt", "updatedAt"]
+    },
+    "CampaignApplication": {
+      "title": "CampaignApplication",
+      "description": "Application from a verified agaseke.me creator to join a campaign.",
+      "type": "object",
+      "properties": {
+        "brandId": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "campaignId": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "creatorId": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "pitch": { "type": "string", "maxLength": 1000 },
+        "proposedRate": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "appliedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["brandId", "ownerUid", "campaignId", "creatorId", "pitch", "proposedRate", "status", "appliedAt", "updatedAt"]
+    },
+    "BrandInvite": {
+      "title": "BrandInvite",
+      "description": "Private brand invite record containing external creator contact email.",
+      "type": "object",
+      "properties": {
+        "brandId": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "handle": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "platform": { "type": "string", "enum": ["YouTube", "TikTok", "Instagram", "X"] },
+        "niche": { "type": "string", "maxLength": 80 },
+        "campaignId": { "type": "string", "maxLength": 128 },
+        "inviteCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "sesMessageId": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["brandId", "ownerUid", "name", "email", "platform", "inviteCode", "createdAt"]
+    },
+    "PaymentMethod": {
+      "title": "PaymentMethod",
+      "description": "Masked payment method metadata for brand billing.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["card", "momo"] },
+        "label": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "brand": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "last4": { "type": "string", "minLength": 4, "maxLength": 4, "pattern": "^[0-9]{4}$" },
+        "expiry": { "type": "string", "maxLength": 10 },
+        "isDefault": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "kind", "label", "brand", "last4", "isDefault", "createdAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Immutable billing invoice or wallet top-up record.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "date": { "type": "string", "format": "date-time" },
+        "description": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["paid", "pending"] },
+        "method": { "type": "string", "maxLength": 80 }
+      },
+      "required": ["ownerUid", "date", "description", "amount", "status", "method"]
+    },
+    "ActivityEvent": {
+      "title": "ActivityEvent",
+      "description": "Immutable audit log entry for brand workspace account actions.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "actor": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "actorRole": { "type": "string", "maxLength": 40 },
+        "category": { "type": "string", "enum": ["campaigns", "submissions", "creators", "links", "ai", "billing", "account"] },
+        "action": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "target": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "detail": { "type": "string", "maxLength": 500 },
+        "ipAddress": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "actor", "actorRole", "category", "action", "target", "detail", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/creators/{creatorId}": {
+      "schema": { "$ref": "#/entities/CreatorProfile" },
+      "description": "Existing verified agaseke.me creators collection (Google-authenticated creators, read by brand portal)."
+    },
+    "/brands/{brandId}": {
+      "schema": { "$ref": "#/entities/BrandWorkspace" },
+      "description": "Brand organization workspace root owned by email/password authenticated brand user."
+    },
+    "/brands/{brandId}/private/profile": {
+      "schema": { "$ref": "#/entities/BrandPrivateProfile" },
+      "description": "Isolated PII and tax profile for brand billing."
+    },
+    "/brands/{brandId}/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/Campaign" },
+      "description": "Campaign briefs, budgets, and Cloudflare R2 asset URLs owned by the brand."
+    },
+    "/publicCampaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/PublicCampaignListing" },
+      "description": "Publicly visible active campaigns synced for verified agaseke.me creators."
+    },
+    "/brands/{brandId}/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Creator deliverables and real-time brand approve/reject state."
+    },
+    "/brands/{brandId}/trackingLinks/{linkId}": {
+      "schema": { "$ref": "#/entities/TrackingLink" },
+      "description": "Unique creator tracking links and attribution counts."
+    },
+    "/brands/{brandId}/applications/{applicationId}": {
+      "schema": { "$ref": "#/entities/CampaignApplication" },
+      "description": "Applications submitted by verified creators for brand review."
+    },
+    "/brands/{brandId}/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/BrandInvite" },
+      "description": "Private brand invites sent to external creators via Amazon SES."
+    },
+    "/brands/{brandId}/paymentMethods/{methodId}": {
+      "schema": { "$ref": "#/entities/PaymentMethod" },
+      "description": "Saved masked payment methods for brand subscription & wallet top-ups."
+    },
+    "/brands/{brandId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Immutable invoice history for brand billing."
+    },
+    "/brands/{brandId}/activityLog/{eventId}": {
+      "schema": { "$ref": "#/entities/ActivityEvent" },
+      "description": "Append-only user account and workspace activity log."
+    }
+  }
+}
