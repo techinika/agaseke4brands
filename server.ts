@@ -579,27 +579,21 @@ async function startServer() {
     }
   });
 
+  let viteServer: { close: () => Promise<void> } | null = null;
+
   if (!isProduction) {
     const disableHmr = process.env.DISABLE_HMR === "true";
-    const vitePromise = import("vite").then(({ createServer: createViteServer }) =>
-      createViteServer({
-        server: {
-          middlewareMode: true,
-          allowedHosts: true,
-          ...(disableHmr ? { hmr: false, ws: false } : {}),
-        },
-        appType: "spa",
-      })
-    );
-
-    app.use(async (req, res, next) => {
-      try {
-        const vite = await vitePromise;
-        vite.middlewares(req, res, next);
-      } catch (err) {
-        next(err);
-      }
+    const { createServer: createViteServer } = await import("vite");
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ...(disableHmr ? { hmr: false, ws: false } : {}),
+      },
+      appType: "spa",
     });
+    viteServer = vite;
+    app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, "dist");
     app.use(express.static(distPath));
@@ -613,9 +607,21 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const httpServer = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Agaseke for Brands running at http://localhost:${PORT}`);
   });
+
+  const shutdown = () => {
+    httpServer.close(() => {
+      void (viteServer ? viteServer.close() : Promise.resolve()).finally(() => {
+        process.exit(0);
+      });
+    });
+    setTimeout(() => process.exit(0), 1500).unref();
+  };
+
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
 }
 
 startServer().catch((err) => {

@@ -36,12 +36,98 @@ jobs:
       - name: Install Worker dependencies
         run: npm install --no-audit --no-fund
 
+      - name: Ensure Cloudflare R2, KV, and Queues resources exist
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          node <<'EOF'
+          const { execFileSync } = require("child_process");
+          const fs = require("fs");
+
+          function runWrangler(args, allowFail = false) {
+            try {
+              return execFileSync("npx", ["wrangler", ...args], {
+                encoding: "utf8",
+                stdio: ["ignore", "pipe", "pipe"],
+              });
+            } catch (err) {
+              const out = (err.stdout || "") + "\n" + (err.stderr || "");
+              if (allowFail) return { error: true, output: out };
+              throw new Error(`wrangler ${args.join(" ")} failed:\n${out}`);
+            }
+          }
+
+          let toml = fs.readFileSync("wrangler.toml", "utf8");
+
+          // 1. Ensure R2 bucket exists
+          const r2List = runWrangler(["r2", "bucket", "list"], true);
+          const r2Text = typeof r2List === "string" ? r2List : r2List.output;
+          if (!r2Text.includes("agaseke-brands-media")) {
+            const created = runWrangler(["r2", "bucket", "create", "agaseke-brands-media"], true);
+            if (created && created.error && !created.output.toLowerCase().includes("already exists")) {
+              console.warn("R2 create warning:", created.output);
+            }
+          }
+
+          // 2. Resolve or create LINKS_KV namespace ID if placeholder is still present
+          if (toml.includes("REPLACE_WITH_KV_NAMESPACE_ID")) {
+            let kvId = "";
+            const kvListRaw = runWrangler(["kv", "namespace", "list"], true);
+            if (typeof kvListRaw === "string") {
+              try {
+                const parsed = JSON.parse(kvListRaw);
+                const found = Array.isArray(parsed)
+                  ? parsed.find((n) => n.title && n.title.includes("LINKS_KV"))
+                  : null;
+                if (found && found.id) kvId = found.id;
+              } catch {}
+            }
+            if (!kvId) {
+              const kvCreate = runWrangler(["kv", "namespace", "create", "LINKS_KV"], true);
+              const kvOut = typeof kvCreate === "string" ? kvCreate : kvCreate.output;
+              const match = kvOut.match(/"?id"?\s*[:=]\s*"([a-f0-9]+)"/i);
+              if (match) kvId = match[1];
+            }
+            if (!kvId) {
+              throw new Error("Could not resolve or create Cloudflare KV namespace LINKS_KV.");
+            }
+            toml = toml.replace("REPLACE_WITH_KV_NAMESPACE_ID", kvId);
+            console.log("Configured LINKS_KV namespace ID:", kvId);
+          }
+
+          // 3. Ensure Queues exist (or omit queue bindings cleanly on Free plans without Queues)
+          let queuesAvailable = true;
+          for (const queueName of ["agaseke-ses-emails", "agaseke-link-clicks"]) {
+            const res = runWrangler(["queues", "create", queueName], true);
+            if (res && res.error) {
+              const msg = res.output.toLowerCase();
+              if (msg.includes("already exists") || msg.includes("already taken") || msg.includes("11009")) {
+                continue;
+              }
+              console.warn(`Queue "${queueName}" could not be provisioned (${res.output.trim()}). Deploying without Queue bindings.`);
+              queuesAvailable = false;
+              break;
+            }
+          }
+
+          if (!queuesAvailable) {
+            toml = toml.replace(
+              /\n# Cloudflare Queues[\s\S]*?(?=\n# Hourly cron)/,
+              "\n# Queues skipped during deploy (Cloudflare Queues not enabled on account)\n"
+            );
+          }
+
+          fs.writeFileSync("wrangler.toml", toml);
+          EOF
+
       - name: Deploy Worker via Wrangler
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: workers/agaseke-edge
+          wranglerVersion: "4.17.0"
 
       - name: Sync configured Worker secrets
         env:

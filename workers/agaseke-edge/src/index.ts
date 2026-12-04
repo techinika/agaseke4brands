@@ -3,8 +3,8 @@ import { sendViaAmazonSes } from "./aws-sigv4";
 export interface Env {
   MEDIA_BUCKET: R2Bucket;
   LINKS_KV: KVNamespace;
-  EMAIL_QUEUE: Queue<EmailQueueJob>;
-  CLICK_EVENTS_QUEUE: Queue<ClickEventJob>;
+  EMAIL_QUEUE?: Queue<EmailQueueJob>;
+  CLICK_EVENTS_QUEUE?: Queue<ClickEventJob>;
   APP_DOMAIN: string;
   SHORTLINK_DOMAIN: string;
   AWS_SES_REGION: string;
@@ -99,7 +99,7 @@ export default {
         return new Response("Campaign link is paused", { status: 410 });
       }
 
-      if (!isBotTraffic(request)) {
+      if (!isBotTraffic(request) && env.CLICK_EVENTS_QUEUE) {
         const cf = (request as Request & { cf?: { country?: string } }).cf;
         ctx.waitUntil(
           env.CLICK_EVENTS_QUEUE.send({
@@ -181,7 +181,7 @@ export default {
         return Response.json({ error: "Missing email parameters" }, { status: 400 });
       }
 
-      if (url.searchParams.get("async") === "true") {
+      if (url.searchParams.get("async") === "true" && env.EMAIL_QUEUE) {
         await env.EMAIL_QUEUE.send({
           toEmail: body.toEmail,
           subject: body.subject,
